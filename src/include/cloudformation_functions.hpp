@@ -1,12 +1,12 @@
 #pragma once
 
-namespace duckdb {
+#include "aws_cpp_util.hpp"
 
-class ExtensionLoader;
+namespace duckdb_aws {
 
 struct CloudFormationFunctions {
-	//! Register the generic CloudFormation table functions (cloudformation_*).
-	static void Register(ExtensionLoader &loader);
+  //! Register the generic CloudFormation table functions (cloudformation_*).
+  static void Register(Extension &extension, Factory &factory);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws

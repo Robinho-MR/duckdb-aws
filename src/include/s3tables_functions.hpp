@@ -1,15 +1,15 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include "aws_cpp_util.hpp"
 
-namespace duckdb {
-class ExtensionLoader;
+namespace duckdb_aws {
 
 //! Table functions over the S3 Tables control plane: the three listing levels
 //! (table buckets / namespaces / tables) plus the lifecycle calls a
-//! DuckDB-managed table bucket needs (create and delete, with an explicit cascade option).
+//! DuckDB-managed table bucket needs (create and delete, with an explicit
+//! cascade option).
 struct S3TablesFunctions {
-	static void Register(ExtensionLoader &loader);
+  static void Register(Extension &extension, Factory &factory);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws

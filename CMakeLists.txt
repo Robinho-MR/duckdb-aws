@@ -3,9 +3,12 @@ cmake_minimum_required(VERSION 3.5...3.29)
 # Set extension name here
 set(TARGET_NAME aws)
 
-set(EXTENSION_NAME ${TARGET_NAME}_extension)
 project(${TARGET_NAME})
 include_directories(src/include)
+include_directories(${DUCKDB_MODULE_BASE_DIR}/tools/cpp)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 # Capture the duckdb-aws extension's git short SHA at build time. Surfaced at
 # runtime as the `created-by-version` auto-tag on every stack the
@@ -44,7 +47,6 @@ set(EXTENSION_SOURCES
     src/s3_resource.cpp
     src/utils/host_extension.cpp
     src/utils/utils.cpp)
-add_library(${EXTENSION_NAME} STATIC ${EXTENSION_SOURCES})
 
 # On wasm the loadable target is an archive and DuckDB produces the side module
 # in a separate emcc step that links only what this variable names;
@@ -54,9 +56,6 @@ if(EMSCRIPTEN)
   set(DUCKDB_EXTENSION_AWS_LINKED_LIBS
       "../../vcpkg_installed/${VCPKG_TARGET_TRIPLET}/lib/lib*.a")
 endif()
-
-set(PARAMETERS "-warnings")
-build_loadable_extension(${TARGET_NAME} ${PARAMETERS} ${EXTENSION_SOURCES})
 
 # Weirdly we need to manually do this; otherwise, linking against
 # ${AWSSDK_LINK_LIBRARIES} fails for some reason
@@ -74,18 +73,11 @@ find_package(
              s3tables
              s3)
 
-# Build static lib
-target_include_directories(${EXTENSION_NAME}
-                           PUBLIC $<BUILD_INTERFACE:${AWSSDK_INCLUDE_DIRS}>)
-target_link_libraries(${EXTENSION_NAME} ${AWSSDK_LINK_LIBRARIES})
-
-# Build loadable binary
-target_include_directories(aws_loadable_extension
+# The extension is written against the stable C++ API, so it only has a loadable flavor
+build_loadable_extension_capi_unstable(${TARGET_NAME} "" ${EXTENSION_SOURCES})
+target_include_directories(${TARGET_NAME}_loadable_extension
                            PRIVATE $<BUILD_INTERFACE:${AWSSDK_INCLUDE_DIRS}>)
-target_link_libraries(aws_loadable_extension ${AWSSDK_LINK_LIBRARIES})
-
-install(
-  TARGETS ${EXTENSION_NAME}
-  EXPORT "${DUCKDB_EXPORT_SET}"
-  LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
-  ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
+target_link_libraries(${TARGET_NAME}_loadable_extension duckdb_cpp_api_loadable
+                      ${AWSSDK_LINK_LIBRARIES})
+target_compile_definitions(${TARGET_NAME}_loadable_extension
+                           PRIVATE DUCKDB_CPP_API_LOADABLE)

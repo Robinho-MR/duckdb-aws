@@ -1,11 +1,11 @@
 #pragma once
 
-namespace duckdb {
+#include "aws_cpp_util.hpp"
 
-class ExtensionLoader;
+namespace duckdb_aws {
 
 struct CreateAwsLegacyFunctionStubs {
-	static void Register(ExtensionLoader &loader);
+  static void Register(Extension &extension, Factory &factory);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws
