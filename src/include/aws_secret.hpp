@@ -1,28 +1,42 @@
 #pragma once
 
-#include "aws_extension.hpp"
-#include "duckdb.hpp"
-#include "duckdb/main/secret/secret.hpp"
+#include "aws_cpp_util.hpp"
 
-namespace duckdb {
+namespace duckdb_aws {
 
-class ExtensionLoader;
+//! The options of a CREATE SECRET statement of an AWS provider, by lower-case
+//! name, or the ones the default secret storage makes up for its own
+//! resolution.
+struct AwsSecretInput {
+  string type;
+  string provider;
+  vector<string> scope;
+  vector<std::pair<string, Value>> options;
 
-//! Read a CREATE SECRET named parameter as a string, or "" when it was not passed.
-string TryGetStringParam(CreateSecretInput &input, const string &param_name);
+  //! The option of the name, matched case-insensitively, or null when it was
+  //! not passed
+  const Value *Find(const string &name) const;
+  //! An option as a string, or "" when it was not passed
+  string GetString(const string &name) const;
+};
 
-//! Create the secret of the credential_chain provider
-unique_ptr<BaseSecret> CreateAWSSecretFromCredentialChain(ClientContext &context, CreateSecretInput &input);
-//! Create a secret of the input's type, provider and name that holds no credentials
-unique_ptr<BaseSecret> CreateAWSSecretWithoutCredentials(const CreateSecretInput &input);
+//! Fills the secret of the credential_chain provider: its scope and keys. The
+//! secret's type, provider and name are set.
+void FillAWSSecretFromCredentialChain(Context &context,
+                                      const AwsSecretInput &input,
+                                      Secret &result);
+//! Gives a secret of the type the default scope of the type, or `scope` when
+//! given, and the keys every AWS secret has redacted; it holds no credentials
+void FillAWSSecretWithoutCredentials(Secret &result,
+                                     const vector<string> &scope);
 
 struct CreateAwsSecretFunctions {
 public:
-	//! Register all CreateSecretFunctions
-	static void Register(ExtensionLoader &instance);
+  //! Register all secret functions
+  static void Register(Extension &extension, Factory &factory);
 
-	//! WARNING: not thread-safe, to be called on extension initialization once
-	static void InitializeCurlCertificates(DatabaseInstance &db);
+  //! Detects the CA certificate file once per process
+  static void InitializeCurlCertificates(Context &context);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws

@@ -1,13 +1,13 @@
 #pragma once
 
-namespace duckdb {
+#include "aws_cpp_util.hpp"
 
-class ExtensionLoader;
+namespace duckdb_aws {
 
 struct ArnStorage {
-	//! Register the 'aws' storage extension, dispatching `ATTACH 'arn:aws:...'`
-	//! to the storage backend serving the ARN's service.
-	static void RegisterStorageExtension(ExtensionLoader &loader);
+  //! Register the 'arn' database type, dispatching `ATTACH 'arn:aws:...'`
+  //! to the database type serving the ARN's service.
+  static void RegisterStorageExtension(Extension &extension, Context &context);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws

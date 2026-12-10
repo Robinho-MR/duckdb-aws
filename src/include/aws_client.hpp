@@ -1,13 +1,14 @@
 #pragma once
 
+#include "aws_cpp_util.hpp"
+
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/config/AWSProfileConfigLoaderBase.h>
 #include <memory>
 #include <string>
 
-namespace duckdb {
-class DatabaseInstance;
+namespace duckdb_aws {
 
 //! Build a ClientConfiguration with the detected CA file path applied (if any).
 //! Required because libcurl is statically linked from a RHEL-based manylinux
@@ -22,15 +23,17 @@ Aws::Client::ClientConfiguration BuildClientConfigWithCa();
 //! DefaultAWSCredentialsProviderChain when no chain/profile is specified.
 //! `chain` is a ';'-separated list of provider names; see
 //! DuckDBCustomAWSCredentialsProviderChain in aws_secret.cpp for the grammar.
-std::shared_ptr<Aws::Auth::AWSCredentialsProvider>
-BuildAwsCredentialsProvider(DatabaseInstance &db, const std::string &chain, bool require_credentials,
-                            const std::string &profile = "", const std::string &assume_role_arn = "",
-                            const std::string &external_id = "", const std::string &web_identity_token_file = "",
-                            const std::string &session_name = "");
-//! Load a named profile from the AWS config file (AWS_CONFIG_FILE) and the shared credentials
-//! file (AWS_SHARED_CREDENTIALS_FILE), merged with the config file winning on conflict. Returns
-//! an empty profile when it exists in neither, unless `require_profile` is set, in which case it
-//! throws.
-Aws::Config::Profile GetAwsProfile(const std::string &profile_name, bool require_profile);
+std::shared_ptr<Aws::Auth::AWSCredentialsProvider> BuildAwsCredentialsProvider(
+    const Context &context, const std::string &chain, bool require_credentials,
+    const std::string &profile = "", const std::string &assume_role_arn = "",
+    const std::string &external_id = "",
+    const std::string &web_identity_token_file = "",
+    const std::string &session_name = "");
+//! Load a named profile from the AWS config file (AWS_CONFIG_FILE) and the
+//! shared credentials file (AWS_SHARED_CREDENTIALS_FILE), merged with the
+//! config file winning on conflict. Returns an empty profile when it exists in
+//! neither, unless `require_profile` is set, in which case it throws.
+Aws::Config::Profile GetAwsProfile(const std::string &profile_name,
+                                   bool require_profile);
 
-} // namespace duckdb
+} // namespace duckdb_aws

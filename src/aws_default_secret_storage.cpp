@@ -1,266 +1,338 @@
 #include "aws_default_secret_storage.hpp"
 #include "aws_secret.hpp"
-
-#include "duckdb/catalog/catalog_transaction.hpp"
-#include "duckdb/logging/logger.hpp"
-#include "duckdb/main/client_context.hpp"
-#include "duckdb/main/config.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
-#include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "utils/utils.hpp"
 
 #include <chrono>
+#include <mutex>
 
-namespace duckdb {
+namespace duckdb_aws {
 
-static constexpr const char *DEFAULT_CREDENTIALS_SETTING = "aws_default_credentials";
-//! Testing only: treats the resolved default credentials as expired, so the next lookup resolves the chain again.
-//! Credentials expire after minutes to hours, which a test cannot wait for.
-static constexpr const char *DEBUG_EXPIRED_SETTING = "debug_aws_default_credentials_expired";
+static constexpr const char *DEFAULT_CREDENTIALS_SETTING =
+    "aws_default_credentials";
+//! Testing only: treats the resolved default credentials as expired, so the
+//! next lookup resolves the chain again. Credentials expire after minutes to
+//! hours, which a test cannot wait for.
+static constexpr const char *DEBUG_EXPIRED_SETTING =
+    "debug_aws_default_credentials_expired";
 
-static CreateSecretInput DefaultSecretInput(const string &type, const string &name, const Identifier &provider) {
-	CreateSecretInput input;
-	input.type = Identifier(type);
-	input.provider = provider;
-	input.name = Identifier(name);
-	input.storage_type = Identifier(AwsDefaultSecretStorage::STORAGE_NAME);
-	input.persist_type = SecretPersistType::TEMPORARY;
-	input.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
-	return input;
+//! A secret of the storage, holding no credentials yet: the type's default
+//! scope
+static Secret SecretWithoutCredentials(Factory &factory, const string &type,
+                                       const string &name,
+                                       const string &provider) {
+  auto secret = Secret::Create(factory);
+  secret.SetType(type);
+  secret.SetProvider(provider);
+  secret.SetName(name);
+  secret.SetStorage(AwsDefaultSecretStorage::STORAGE_NAME);
+  secret.SetPersistType("TEMPORARY");
+  FillAWSSecretWithoutCredentials(secret, {});
+  return secret;
 }
 
-static unique_ptr<const BaseSecret> SecretWithoutCredentials(const string &type, const string &name,
-                                                             const string &provider) {
-	return CreateAWSSecretWithoutCredentials(DefaultSecretInput(type, name, Identifier(provider)));
+//! One of the two default secrets, holding the identity the chain resolved to:
+//! the type decides the scope. It keeps the identity and the region only, the
+//! endpoint and URL style keep coming from the settings. It also keeps the
+//! refresh_info, which is what a consumer replays to rebuild the secret on an
+//! expired-token error.
+static Secret ViewOfIdentity(Factory &factory, const Secret &identity,
+                             const string &type, const string &name) {
+  auto secret =
+      SecretWithoutCredentials(factory, type, name, identity.GetProvider());
+  for (auto &key : identity.GetKeys()) {
+    if (identity.IsKeyRedacted(key)) {
+      secret.AddRedactedKey(key);
+    }
+    if (key == "endpoint" || key == "url_style") {
+      continue;
+    }
+    auto value = identity.GetValue(key);
+    if (value) {
+      secret.SetValue(key, *value);
+    }
+  }
+  return secret;
 }
 
-AwsDefaultSecretStorage::AwsDefaultSecretStorage() : SecretStorage(STORAGE_NAME, TIE_BREAK_OFFSET) {
-	s3_secret = SecretWithoutCredentials("s3", S3_SECRET_NAME, "lazy");
-	aws_secret = SecretWithoutCredentials("aws", AWS_SECRET_NAME, "lazy");
+//! The state of the storage, shared by every context of the database
+struct DefaultSecretState {
+  explicit DefaultSecretState(Factory &factory)
+      : s3_secret(SecretWithoutCredentials(
+            factory, "s3", AwsDefaultSecretStorage::S3_SECRET_NAME, "lazy")),
+        aws_secret(SecretWithoutCredentials(
+            factory, "aws", AwsDefaultSecretStorage::AWS_SECRET_NAME, "lazy")) {
+  }
+
+  std::mutex lock;
+  bool resolved = false;
+  bool dropped = false;
+  Secret s3_secret;
+  Secret aws_secret;
+
+  //! Sets both secrets from the identity the chain resolved to, or that a
+  //! consumer refreshed: a secret of either type
+  void SetSecrets(Factory &factory, const Secret &identity) {
+    s3_secret = ViewOfIdentity(factory, identity, "s3",
+                               AwsDefaultSecretStorage::S3_SECRET_NAME);
+    aws_secret = ViewOfIdentity(factory, identity, "aws",
+                                AwsDefaultSecretStorage::AWS_SECRET_NAME);
+  }
+
+  const Secret *SecretOfType(std::string_view type) const {
+    if (dropped) {
+      return nullptr;
+    }
+    if (type == "s3") {
+      return &s3_secret;
+    }
+    if (type == "aws") {
+      return &aws_secret;
+    }
+    return nullptr;
+  }
+};
+
+static bool DefaultCredentialsEnabled(const Context &context) {
+  if (!BooleanSetting(context, DEFAULT_CREDENTIALS_SETTING, true)) {
+    return false;
+  }
+  // the credential chain reads files and the environment outside of the file
+  // systems of DuckDB
+  return IsEnabledExternalAccess(context);
 }
 
-void AwsDefaultSecretStorage::Register(ExtensionLoader &loader) {
-	auto &db = loader.GetDatabaseInstance();
-	auto &config = DBConfig::GetConfig(db);
-	config.AddExtensionOption(DEFAULT_CREDENTIALS_SETTING,
-	                          "Use the credentials the default AWS credential chain finds when no secret matches",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(true));
-	config.AddExtensionOption(DEBUG_EXPIRED_SETTING,
-	                          "Treat the default AWS credentials as expired, so the next lookup resolves the "
-	                          "credential chain again (testing only)",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::SESSION, true);
-	SecretManager::Get(db).LoadSecretStorage(make_uniq<AwsDefaultSecretStorage>());
+//! Whether S3 is configured through the httpfs settings, which a default S3
+//! secret would override
+static bool S3ConfiguredBySettings(const Context &context) {
+  for (auto name : {"s3_access_key_id", "s3_secret_access_key",
+                    "s3_session_token", "s3_endpoint"}) {
+    auto value = TryGetSetting(context, name);
+    if (value && !value->IsNull() && !value->ToText().empty()) {
+      return true;
+    }
+  }
+  return false;
 }
 
-bool AwsDefaultSecretStorage::IsDefaultSecret(const SecretEntry &entry) {
-	return entry.storage_mode == STORAGE_NAME;
+//! Whether the credentials the chain resolved to are past the expiry it
+//! recorded (see expiration_epoch_ms in FillAWSSecretFromCredentialChain: the
+//! expiry temporary credentials report, or DEFAULT_CREDS_LOAD_FREQ_SECONDS from
+//! now for credentials that report none, such as the keys in a profile file). A
+//! minute of margin, so a call that starts just before the deadline does not
+//! fail with them mid-flight. Without credentials there is no expiry.
+static bool CredentialsExpired(const Secret &secret) {
+  auto expiration = secret.GetValue("expiration_epoch_ms");
+  if (!expiration || expiration->IsNull()) {
+    return false;
+  }
+  auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+  return expiration->Get<int64_t>() <= now_ms + 60 * 1000;
 }
 
-unique_ptr<SecretEntry> AwsDefaultSecretStorage::GetDefaultAwsSecret(ClientContext &context) {
-	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-	auto match = SecretManager::Get(context).LookupSecret(transaction, "", "aws");
-	if (!match.HasMatch() || !IsDefaultSecret(*match.secret_entry)) {
-		return nullptr;
-	}
-	return std::move(match.secret_entry);
+//! Resolves the credential chain once; afterwards the result is used until it
+//! is refreshed or dropped
+static void Resolve(DefaultSecretState &state, Context &context,
+                    Factory &factory) {
+  state.resolved = true;
+  AwsSecretInput input;
+  input.type = "s3";
+  input.provider = "credential_chain";
+  input.options.emplace_back("validation", VarcharValue(factory, "none"));
+  input.options.emplace_back("refresh", VarcharValue(factory, "auto"));
+  try {
+    auto result = Secret::Create(factory);
+    result.SetType("s3");
+    result.SetProvider("credential_chain");
+    result.SetName(AwsDefaultSecretStorage::S3_SECRET_NAME);
+    FillAWSSecretFromCredentialChain(context, input, result);
+    auto key_id = result.GetValue("key_id");
+    if (key_id && !key_id->IsNull()) {
+      state.SetSecrets(factory, result);
+      return;
+    }
+    context.Log(LogLevel::LOG_DEBUG, "aws.DefaultCredentials: the default "
+                                     "credential chain found no credentials");
+  } catch (std::exception &ex) {
+    context.Log(LogLevel::LOG_DEBUG,
+                Format("aws.DefaultCredentials: resolving the default "
+                       "credential chain failed: %s",
+                       RawMessage(ex)));
+  }
+  // no credentials: requests stay unsigned, as without the default secrets
+  state.SetSecrets(
+      factory, SecretWithoutCredentials(factory, "s3",
+                                        AwsDefaultSecretStorage::S3_SECRET_NAME,
+                                        "none"));
 }
 
-static bool BooleanSetting(ClientContext &context, const char *name, bool default_value) {
-	Value value;
-	if (context.TryGetCurrentSetting(name, value) && !value.IsNull()) {
-		return value.GetValue<bool>();
-	}
-	return default_value;
+//! Resolves the chain on the first lookup, and again when the credentials it
+//! found have expired
+static void EnsureResolved(DefaultSecretState &state, Context &context,
+                           Factory &factory) {
+  if (!state.resolved) {
+    Resolve(state, context, factory);
+    return;
+  }
+  // Temporary credentials expire; the chain is where fresh ones come from (a
+  // renewed SSO login, the container or instance metadata, a rotated profile),
+  // so resolve it again rather than keep failing.
+  if (CredentialsExpired(state.s3_secret) ||
+      BooleanSetting(context, DEBUG_EXPIRED_SETTING, false)) {
+    context.Log(LogLevel::LOG_DEBUG,
+                "aws.DefaultCredentials: the default credentials expired, "
+                "resolving the chain again");
+    Resolve(state, context, factory);
+  }
 }
 
-static bool DefaultCredentialsEnabled(ClientContext &context) {
-	if (!BooleanSetting(context, DEFAULT_CREDENTIALS_SETTING, true)) {
-		return false;
-	}
-	// the credential chain reads files and the environment outside of the file systems of DuckDB
-	return Settings::Get<EnableExternalAccessSetting>(context);
+static vector<Secret> LookupDefaultSecret(SecretStorage::Info &info,
+                                          std::string_view path,
+                                          std::string_view type) {
+  vector<Secret> result;
+  if (type != "s3" && type != "aws") {
+    return result;
+  }
+  auto context = info.TryGetContext();
+  if (!context || !DefaultCredentialsEnabled(*context)) {
+    return result;
+  }
+  if (type == "s3" && S3ConfiguredBySettings(*context)) {
+    return result;
+  }
+  auto &state = info.GetUserData<DefaultSecretState>();
+  auto &factory = info.GetFactory();
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (state.dropped) {
+    return result;
+  }
+  EnsureResolved(state, *context, factory);
+  result.push_back(CopySecret(factory, *state.SecretOfType(type)));
+  return result;
 }
 
-//! Whether S3 is configured through the httpfs settings, which a default S3 secret would override
-static bool S3ConfiguredBySettings(ClientContext &context) {
-	for (auto name : {"s3_access_key_id", "s3_secret_access_key", "s3_session_token", "s3_endpoint"}) {
-		Value value;
-		if (context.TryGetCurrentSetting(name, value) && !value.IsNull() && !value.ToString().empty()) {
-			return true;
-		}
-	}
-	return false;
+static Secret StoreDefaultSecret(SecretStorage::Info &info,
+                                 const Secret &secret,
+                                 SecretOnConflict on_conflict) {
+  // Only a refresh of one of the two secrets is stored here: a consumer that
+  // gets an expired-token error replays the refresh_info of the secret it used
+  // (httpfs for the S3 one; Iceberg or Glue for the AWS one) as a replacement
+  // of that secret. Whichever of the two was refreshed sets both, so they stay
+  // views of one identity.
+  auto name = secret.GetName();
+  auto type = secret.GetType();
+  auto refresh_of_s3 =
+      CIEquals(name, AwsDefaultSecretStorage::S3_SECRET_NAME) &&
+      CIEquals(type, "s3");
+  auto refresh_of_aws =
+      CIEquals(name, AwsDefaultSecretStorage::AWS_SECRET_NAME) &&
+      CIEquals(type, "aws");
+  if ((!refresh_of_s3 && !refresh_of_aws) ||
+      on_conflict != SecretOnConflict::REPLACE) {
+    throw InvalidInputException(
+        Format("Secrets cannot be created in the '%s' secret storage",
+               AwsDefaultSecretStorage::STORAGE_NAME));
+  }
+  auto &state = info.GetUserData<DefaultSecretState>();
+  auto &factory = info.GetFactory();
+  std::lock_guard<std::mutex> guard(state.lock);
+  state.resolved = true;
+  state.dropped = false;
+  state.SetSecrets(factory, secret);
+  return CopySecret(factory,
+                    refresh_of_s3 ? state.s3_secret : state.aws_secret);
 }
 
-unique_ptr<SecretEntry> AwsDefaultSecretStorage::MakeEntry(const BaseSecret &secret) {
-	auto entry = make_uniq<SecretEntry>(secret.Clone());
-	entry->persist_type = SecretPersistType::TEMPORARY;
-	entry->storage_mode = STORAGE_NAME;
-	return entry;
+static vector<Secret> ListDefaultSecrets(SecretStorage::Info &info) {
+  vector<Secret> result;
+  auto &state = info.GetUserData<DefaultSecretState>();
+  auto &factory = info.GetFactory();
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (!state.dropped) {
+    result.push_back(CopySecret(factory, state.aws_secret));
+    result.push_back(CopySecret(factory, state.s3_secret));
+  }
+  return result;
 }
 
-//! One of the two default secrets, holding the identity the chain resolved to: the type decides the scope. It keeps
-//! the identity and the region only, the endpoint and URL style keep coming from the settings. It also keeps the
-//! refresh_info, which is what a consumer replays to rebuild the secret on an expired-token error.
-static unique_ptr<const BaseSecret> ViewOfIdentity(const KeyValueSecret &identity, const string &type,
-                                                   const string &name) {
-	auto secret = CreateAWSSecretWithoutCredentials(DefaultSecretInput(type, name, identity.GetProvider()));
-	auto &kv = secret->Cast<KeyValueSecret>();
-	kv.redact_keys = identity.redact_keys;
-	for (auto &entry : identity.secret_map) {
-		auto &key = entry.first.GetIdentifierName();
-		if (key != "endpoint" && key != "url_style") {
-			kv.secret_map[entry.first] = entry.second;
-		}
-	}
-	return std::move(secret);
+static bool DropDefaultSecret(SecretStorage::Info &info,
+                              std::string_view name) {
+  auto &state = info.GetUserData<DefaultSecretState>();
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (state.dropped ||
+      (!CIEquals(name, AwsDefaultSecretStorage::AWS_SECRET_NAME) &&
+       !CIEquals(name, AwsDefaultSecretStorage::S3_SECRET_NAME))) {
+    return false;
+  }
+  // both are views of one identity; dropped, they are not resolved again for
+  // the lifetime of the database
+  state.dropped = true;
+  return true;
 }
 
-void AwsDefaultSecretStorage::SetSecrets(unique_ptr<const BaseSecret> identity) {
-	auto &identity_kv = identity->Cast<KeyValueSecret>();
-	s3_secret = ViewOfIdentity(identity_kv, "s3", S3_SECRET_NAME);
-	aws_secret = ViewOfIdentity(identity_kv, "aws", AWS_SECRET_NAME);
+static std::optional<Secret> GetDefaultSecretByName(SecretStorage::Info &info,
+                                                    std::string_view name) {
+  auto &state = info.GetUserData<DefaultSecretState>();
+  auto &factory = info.GetFactory();
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (state.dropped) {
+    return std::nullopt;
+  }
+  if (CIEquals(name, AwsDefaultSecretStorage::AWS_SECRET_NAME)) {
+    return CopySecret(factory, state.aws_secret);
+  }
+  if (CIEquals(name, AwsDefaultSecretStorage::S3_SECRET_NAME)) {
+    return CopySecret(factory, state.s3_secret);
+  }
+  return std::nullopt;
 }
 
-//! Whether the credentials the chain resolved to are past the expiry it recorded (see expiration_epoch_ms in
-//! CreateAWSSecretFromCredentialChain: the expiry temporary credentials report, or DEFAULT_CREDS_LOAD_FREQ_SECONDS
-//! from now for credentials that report none, such as the keys in a profile file). A minute of margin, so a call that
-//! starts just before the deadline does not fail with them mid-flight. Without credentials there is no expiry.
-static bool CredentialsExpired(const BaseSecret &secret) {
-	auto &kv = secret.Cast<KeyValueSecret>();
-	auto expiration = kv.TryGetValue("expiration_epoch_ms");
-	if (expiration.IsNull()) {
-		return false;
-	}
-	auto now_ms =
-	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-	        .count();
-	return expiration.GetValue<int64_t>() <= now_ms + 60 * 1000;
+void AwsDefaultSecretStorage::Register(Extension &extension, Factory &factory) {
+  auto boolean = factory.ParseType("BOOLEAN");
+
+  auto default_credentials = CustomOption::Create(factory);
+  default_credentials.SetName(DEFAULT_CREDENTIALS_SETTING)
+      .SetDescription("Use the credentials the default AWS credential chain "
+                      "finds when no secret matches")
+      .SetType(boolean)
+      .SetDefaultValue(BoolValue(factory, true));
+  extension.Register(default_credentials);
+
+  auto debug_expired = CustomOption::Create(factory);
+  debug_expired.SetName(DEBUG_EXPIRED_SETTING)
+      .SetDescription("Treat the default AWS credentials as expired, so the "
+                      "next lookup resolves the "
+                      "credential chain again (testing only)")
+      .SetType(boolean)
+      .SetDefaultValue(BoolValue(factory, false))
+      .SetDefaultScope(SettingScope::SESSION)
+      .SetDebug();
+  extension.Register(debug_expired);
+
+  auto storage = SecretStorage::Create(factory);
+  storage.SetName(STORAGE_NAME)
+      .SetTieBreakOffset(TIE_BREAK_OFFSET)
+      .SetLookupCallback(LookupDefaultSecret)
+      .SetListCallback(ListDefaultSecrets)
+      .SetGetCallback(GetDefaultSecretByName)
+      .SetStoreCallback(StoreDefaultSecret)
+      .SetDropCallback(DropDefaultSecret)
+      .SetUserData<DefaultSecretState>(factory);
+  extension.Register(storage);
 }
 
-void AwsDefaultSecretStorage::EnsureResolved(ClientContext &context) {
-	if (!resolved) {
-		Resolve(context);
-		return;
-	}
-	// Temporary credentials expire; the chain is where fresh ones come from (a renewed SSO login, the
-	// container or instance metadata, a rotated profile), so resolve it again rather than keep failing.
-	if (s3_secret && (CredentialsExpired(*s3_secret) || BooleanSetting(context, DEBUG_EXPIRED_SETTING, false))) {
-		DUCKDB_LOG_DEBUG(context, "aws.DefaultCredentials: the default credentials expired, resolving the chain again");
-		Resolve(context);
-	}
+bool AwsDefaultSecretStorage::IsDefaultSecret(const Secret &secret) {
+  return secret.GetStorage() == STORAGE_NAME;
 }
 
-void AwsDefaultSecretStorage::Resolve(ClientContext &context) {
-	resolved = true;
-	auto input = DefaultSecretInput("s3", S3_SECRET_NAME, Identifier("credential_chain"));
-	input.options["validation"] = Value("none");
-	input.options["refresh"] = Value("auto");
-	try {
-		auto result = CreateAWSSecretFromCredentialChain(context, input);
-		if (!result->Cast<KeyValueSecret>().TryGetValue("key_id").IsNull()) {
-			SetSecrets(std::move(result));
-			return;
-		}
-		DUCKDB_LOG_DEBUG(context, "aws.DefaultCredentials: the default credential chain found no credentials");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		DUCKDB_LOG_DEBUG(context, "aws.DefaultCredentials: resolving the default credential chain failed: %s",
-		                 error.RawMessage());
-	}
-	// no credentials: requests stay unsigned, as without the default secrets
-	SetSecrets(SecretWithoutCredentials("s3", S3_SECRET_NAME, "none"));
+std::optional<Secret>
+AwsDefaultSecretStorage::GetDefaultAwsSecret(const Context &context) {
+  auto match = context.LookupSecret("", "aws");
+  if (!match || !IsDefaultSecret(*match)) {
+    return std::nullopt;
+  }
+  return match;
 }
 
-optional_ptr<const BaseSecret> AwsDefaultSecretStorage::SecretOfType(const string &type) const {
-	if (dropped) {
-		return nullptr;
-	}
-	if (type == "s3") {
-		return s3_secret.get();
-	}
-	if (type == "aws") {
-		return aws_secret.get();
-	}
-	return nullptr;
-}
-
-SecretMatch AwsDefaultSecretStorage::LookupSecret(const string &path, const string &type,
-                                                  optional_ptr<CatalogTransaction> transaction) {
-	SecretMatch best_match;
-	if (type != "s3" && type != "aws") {
-		return best_match;
-	}
-	if (!transaction || !transaction->context || !DefaultCredentialsEnabled(*transaction->context)) {
-		return best_match;
-	}
-	if (type == "s3" && S3ConfiguredBySettings(*transaction->context)) {
-		return best_match;
-	}
-	lock_guard<mutex> guard(lock);
-	if (dropped) {
-		return best_match;
-	}
-	EnsureResolved(*transaction->context);
-	auto entry = MakeEntry(*SecretOfType(type));
-	return SelectBestMatch(*entry, path, tie_break_offset, best_match);
-}
-
-unique_ptr<SecretEntry> AwsDefaultSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
-                                                             OnCreateConflict on_conflict,
-                                                             optional_ptr<CatalogTransaction> transaction) {
-	// Only a refresh of one of the two secrets is stored here: a consumer that gets an expired-token error replays
-	// the refresh_info of the secret it used (httpfs for the S3 one; Iceberg or Glue for the AWS one) as a
-	// replacement of that secret. Whichever of the two was refreshed sets both, so they stay views of one identity.
-	auto &name = secret->GetName();
-	auto refresh_of_s3 = name == Identifier(S3_SECRET_NAME) && secret->GetType() == Identifier("s3");
-	auto refresh_of_aws = name == Identifier(AWS_SECRET_NAME) && secret->GetType() == Identifier("aws");
-	if ((!refresh_of_s3 && !refresh_of_aws) || on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT) {
-		throw InvalidInputException("Secrets cannot be created in the '%s' secret storage", STORAGE_NAME);
-	}
-	lock_guard<mutex> guard(lock);
-	resolved = true;
-	dropped = false;
-	SetSecrets(std::move(secret));
-	return MakeEntry(refresh_of_s3 ? *s3_secret : *aws_secret);
-}
-
-vector<SecretEntry> AwsDefaultSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
-	vector<SecretEntry> result;
-	lock_guard<mutex> guard(lock);
-	if (!dropped) {
-		result.push_back(*MakeEntry(*aws_secret));
-		result.push_back(*MakeEntry(*s3_secret));
-	}
-	return result;
-}
-
-void AwsDefaultSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
-                                               optional_ptr<CatalogTransaction> transaction) {
-	lock_guard<mutex> guard(lock);
-	if (dropped || (name != Identifier(AWS_SECRET_NAME) && name != Identifier(S3_SECRET_NAME))) {
-		if (on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
-			throw InvalidInputException("Failed to remove non-existent secret with name %s", name);
-		}
-		return;
-	}
-	// both are views of one identity; dropped, they are not resolved again for the lifetime of the database
-	dropped = true;
-}
-
-unique_ptr<SecretEntry> AwsDefaultSecretStorage::GetSecretByName(const string &name,
-                                                                 optional_ptr<CatalogTransaction> transaction) {
-	lock_guard<mutex> guard(lock);
-	if (dropped) {
-		return nullptr;
-	}
-	if (Identifier(name) == Identifier(AWS_SECRET_NAME)) {
-		return MakeEntry(*aws_secret);
-	}
-	if (Identifier(name) == Identifier(S3_SECRET_NAME)) {
-		return MakeEntry(*s3_secret);
-	}
-	return nullptr;
-}
-
-} // namespace duckdb
+} // namespace duckdb_aws

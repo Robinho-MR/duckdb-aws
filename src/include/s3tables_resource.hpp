@@ -1,14 +1,14 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include "aws_cpp_util.hpp"
 
-namespace duckdb {
-class ExtensionLoader;
+namespace duckdb_aws {
 
-//! The `aws.s3tables.bucket` external-resource type: an S3 Tables table bucket, which is the
-//! one level of S3 Tables that maps one-to-one onto an attachable DuckDB catalog.
+//! The `aws.s3tables.bucket` external-resource type: an S3 Tables table bucket,
+//! which is the one level of S3 Tables that maps one-to-one onto an attachable
+//! DuckDB catalog.
 struct S3TablesResource {
-	static void Register(ExtensionLoader &loader);
+  static void Register(Extension &extension, Factory &factory);
 };
 
-} // namespace duckdb
+} // namespace duckdb_aws
