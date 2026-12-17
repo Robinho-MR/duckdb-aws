@@ -307,7 +307,7 @@ void AwsDefaultSecretStorage::Register(Extension &extension, Factory &factory) {
       .SetType(boolean)
       .SetDefaultValue(BoolValue(factory, false))
       .SetDefaultScope(SettingScope::SESSION)
-      .SetDebug();
+      .SetDebug(true);
   extension.Register(debug_expired);
 
   auto storage = SecretStorage::Create(factory);

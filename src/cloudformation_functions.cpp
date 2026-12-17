@@ -1000,6 +1000,8 @@ struct CloudFormationDescribeStacksBindData {
 
 struct CloudFormationDescribeStacksState {
   bool initialized = false;
+  //! One slot per region, filled by the fan-out tasks
+  vector<vector<CloudFormationDescribeStacksRow>> slots;
   vector<CloudFormationDescribeStacksRow> rows;
   idx_t cursor = 0;
 };
@@ -1066,24 +1068,31 @@ void CloudFormationDescribeStacksFun(TableFunction::ExecInput &input) {
   auto &state = input.GetGlobalState<CloudFormationDescribeStacksState>();
 
   if (!state.initialized) {
-    auto provider = CloudFormationCredentialsProvider(context);
     if (data.throw_on_region_error) {
       // Single explicit region: run inline and let its error propagate.
+      auto provider = CloudFormationCredentialsProvider(context);
       DescribeRegionStacks(instance, provider, data.regions[0], state.rows);
+    } else if (state.slots.empty()) {
+      // Parallel fan-out on the engine's scheduler: one task per region into
+      // its own slot; the scan is invoked again once they have all run.
+      // `slots` is sized once, so the tasks' references into it stay valid.
+      auto provider = CloudFormationCredentialsProvider(context);
+      state.slots.resize(data.regions.size());
+      for (idx_t i = 0; i < data.regions.size(); i++) {
+        auto &slot = state.slots[i];
+        auto region = data.regions[i];
+        input.AddTask([instance, provider, region, &slot]() {
+          DescribeRegionTask(instance, provider, region, slot);
+        });
+      }
+      return;
     } else {
-      // Parallel fan-out: one task per region into its own slot. Fixed-size
-      // `slots` so the vector never reallocates while tasks hold references
-      // into it.
-      vector<vector<CloudFormationDescribeStacksRow>> slots(
-          data.regions.size());
-      RunInParallel(data.regions.size(), [&](idx_t i) {
-        DescribeRegionTask(instance, provider, data.regions[i], slots[i]);
-      });
-      for (auto &slot : slots) {
+      for (auto &slot : state.slots) {
         for (auto &row : slot) {
           state.rows.push_back(std::move(row));
         }
       }
+      state.slots.clear();
     }
     state.initialized = true;
   }
