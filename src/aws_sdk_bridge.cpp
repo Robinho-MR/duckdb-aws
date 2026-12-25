@@ -352,9 +352,8 @@ void WriteCell(cx::Vector &vector, cx::LogicalTypeId vector_type, idx_t row, con
 		return;
 	}
 	auto id = value.type().id();
-	if (!value.Foreign() &&
-	    ((id == LogicalTypeId::VARCHAR && vector_type == cx::LogicalTypeId::VARCHAR) ||
-	     (id == LogicalTypeId::BLOB && vector_type == cx::LogicalTypeId::BLOB))) {
+	if (!value.Foreign() && ((id == LogicalTypeId::VARCHAR && vector_type == cx::LogicalTypeId::VARCHAR) ||
+	                         (id == LogicalTypeId::BLOB && vector_type == cx::LogicalTypeId::BLOB))) {
 		vector.AssignString(row, value.StringPayload());
 		return;
 	}
@@ -409,6 +408,7 @@ void TableInit(cx::TableFunction::InitGlobalInput &input) {
 		std::unique_ptr<GlobalTableFunctionState> state;
 		if (entry.function.init_global) {
 			duckdb_aws_shim::TableFunctionInitInput init_input;
+			init_input.bind_data = input.GetBindData<ShimBindData>().data.get();
 			state = entry.function.init_global(scope.Facade(), init_input);
 		}
 		input.SetGlobalState<ShimGlobalState>(std::move(state));
@@ -541,8 +541,8 @@ void UpdateAwsSdkModelsSource(cx::CustomOption::UpdateInput &input) {
 		auto &fs = duckdb_aws_shim::FileSystem::GetFileSystem(scope.Facade());
 		auto normalized = duckdb::NormalizeAwsModelsSource(fs, value, "aws_sdk_models_source");
 		if (normalized == "cli") {
-			duckdb::StoreAwsCliModelsSearchPath(
-			    scope.Facade(), duckdb::ResolveAwsCliModelsSearchPath(fs, "aws_sdk_models_source"));
+			duckdb::StoreAwsCliModelsSearchPath(scope.Facade(),
+			                                    duckdb::ResolveAwsCliModelsSearchPath(fs, "aws_sdk_models_source"));
 		}
 		input.SetValue(ToCxx(ShimValue(std::move(normalized)), factory));
 	} catch (...) {

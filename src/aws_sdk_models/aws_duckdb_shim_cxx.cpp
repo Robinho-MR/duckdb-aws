@@ -412,9 +412,8 @@ static Value FromCxxInternal(const cx::Value &value, cx::Factory &factory) {
 		return Value(type);
 	}
 	bool native = (IsModelledPrimitive(id) && id != cx::LogicalTypeId::SQLNULL && id != cx::LogicalTypeId::ANY) ||
-	              (id == cx::LogicalTypeId::VARCHAR && type.ForeignText().empty()) ||
-	              id == cx::LogicalTypeId::STRUCT || id == cx::LogicalTypeId::LIST || id == cx::LogicalTypeId::MAP ||
-	              id == cx::LogicalTypeId::UNION;
+	              (id == cx::LogicalTypeId::VARCHAR && type.ForeignText().empty()) || id == cx::LogicalTypeId::STRUCT ||
+	              id == cx::LogicalTypeId::LIST || id == cx::LogicalTypeId::MAP || id == cx::LogicalTypeId::UNION;
 	if (!native) {
 		auto foreign = std::make_shared<ShimForeignValue>(CopyCxx(value, factory), value.ToText());
 		return Value::FromForeign(std::move(type), false, std::move(foreign));
@@ -635,6 +634,18 @@ string FileSystem::JoinPath(const string &a, const string &path) {
 #endif
 }
 
+string FileSystem::ExtractName(const string &path) {
+	auto end = path.size();
+	while (end > 0 && IsSeparator(path[end - 1])) {
+		end--;
+	}
+	auto begin = end;
+	while (begin > 0 && !IsSeparator(path[begin - 1])) {
+		begin--;
+	}
+	return path.substr(begin, end - begin);
+}
+
 string FileSystem::ExpandPath(const string &path) {
 	auto &binding = RequireBinding(context, "expanding a path");
 	return CallCxx([&]() { return binding.context->GetFileSystem().Expand(path); });
@@ -703,9 +714,8 @@ public:
 	void Read(void *buffer, idx_t nr_bytes, idx_t location) override {
 		idx_t done = 0;
 		while (done < nr_bytes) {
-			auto read = CallCxx([&]() {
-				return handle.ReadAt(static_cast<char *>(buffer) + done, nr_bytes - done, location + done);
-			});
+			auto read = CallCxx(
+			    [&]() { return handle.ReadAt(static_cast<char *>(buffer) + done, nr_bytes - done, location + done); });
 			if (read == 0) {
 				throw IOException("Could not read all bytes from file \"%s\": wanted=%llu read=%llu", path, nr_bytes,
 				                  done);

@@ -277,7 +277,7 @@ private:
 	string json_message;
 };
 
-#define DUCKDB_AWS_SHIM_EXCEPTION(NAME, TYPE)                                                                         \
+#define DUCKDB_AWS_SHIM_EXCEPTION(NAME, TYPE)                                                                          \
 	class NAME : public Exception {                                                                                    \
 	public:                                                                                                            \
 		explicit NAME(const string &msg) : Exception(ExceptionType::TYPE, msg) {                                       \
@@ -595,12 +595,12 @@ public:
 	static constexpr const LogicalTypeId INTERVAL = LogicalTypeId::INTERVAL;
 	static constexpr const LogicalTypeId TIMESTAMP_TZ = LogicalTypeId::TIMESTAMP_TZ;
 
-	static LogicalType JSON(); // NOLINT
-	static LogicalType VARIANT(); // NOLINT
-	static LogicalType STRUCT(child_list_t<LogicalType> children); // NOLINT
-	static LogicalType LIST(const LogicalType &child); // NOLINT
+	static LogicalType JSON();                                                // NOLINT
+	static LogicalType VARIANT();                                             // NOLINT
+	static LogicalType STRUCT(child_list_t<LogicalType> children);            // NOLINT
+	static LogicalType LIST(const LogicalType &child);                        // NOLINT
 	static LogicalType MAP(const LogicalType &key, const LogicalType &value); // NOLINT
-	static LogicalType UNION(child_list_t<LogicalType> members); // NOLINT
+	static LogicalType UNION(child_list_t<LogicalType> members);              // NOLINT
 	//! A type outside the modelled subset, kept as its SQL text.
 	static LogicalType Foreign(LogicalTypeId id, string sql_text);
 
@@ -661,7 +661,7 @@ public:
 	}
 	Value(LogicalTypeId id) : Value(LogicalType(id)) { // NOLINT: implicit, like the engine's
 	}
-	Value(string text); // NOLINT: implicit, like the engine's
+	Value(string text);                             // NOLINT: implicit, like the engine's
 	Value(const char *text) : Value(string(text)) { // NOLINT: implicit, like the engine's
 	}
 
@@ -688,24 +688,24 @@ public:
 		return !(*this == rhs);
 	}
 
-	static Value BOOLEAN(bool value); // NOLINT
-	static Value TINYINT(int8_t value); // NOLINT
-	static Value SMALLINT(int16_t value); // NOLINT
-	static Value INTEGER(int32_t value); // NOLINT
-	static Value BIGINT(int64_t value); // NOLINT
-	static Value UTINYINT(uint8_t value); // NOLINT
-	static Value USMALLINT(uint16_t value); // NOLINT
-	static Value UINTEGER(uint32_t value); // NOLINT
-	static Value UBIGINT(uint64_t value); // NOLINT
-	static Value FLOAT(float value); // NOLINT
-	static Value DOUBLE(double value); // NOLINT
-	static Value BLOB(const_data_ptr_t data, idx_t len); // NOLINT
-	static Value BLOB_RAW(const string &data); // NOLINT
-	static Value INTERVAL(int32_t months, int32_t days, int64_t micros); // NOLINT
-	static Value TIMESTAMPTZ(timestamp_tz_t value); // NOLINT
-	static Value STRUCT(child_list_t<Value> values); // NOLINT
-	static Value STRUCT(const LogicalType &type, vector<Value> struct_values); // NOLINT
-	static Value LIST(const LogicalType &child_type, vector<Value> values); // NOLINT
+	static Value BOOLEAN(bool value);                                                                // NOLINT
+	static Value TINYINT(int8_t value);                                                              // NOLINT
+	static Value SMALLINT(int16_t value);                                                            // NOLINT
+	static Value INTEGER(int32_t value);                                                             // NOLINT
+	static Value BIGINT(int64_t value);                                                              // NOLINT
+	static Value UTINYINT(uint8_t value);                                                            // NOLINT
+	static Value USMALLINT(uint16_t value);                                                          // NOLINT
+	static Value UINTEGER(uint32_t value);                                                           // NOLINT
+	static Value UBIGINT(uint64_t value);                                                            // NOLINT
+	static Value FLOAT(float value);                                                                 // NOLINT
+	static Value DOUBLE(double value);                                                               // NOLINT
+	static Value BLOB(const_data_ptr_t data, idx_t len);                                             // NOLINT
+	static Value BLOB_RAW(const string &data);                                                       // NOLINT
+	static Value INTERVAL(int32_t months, int32_t days, int64_t micros);                             // NOLINT
+	static Value TIMESTAMPTZ(timestamp_tz_t value);                                                  // NOLINT
+	static Value STRUCT(child_list_t<Value> values);                                                 // NOLINT
+	static Value STRUCT(const LogicalType &type, vector<Value> struct_values);                       // NOLINT
+	static Value LIST(const LogicalType &child_type, vector<Value> values);                          // NOLINT
 	static Value MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys, // NOLINT
 	                 vector<Value> values);
 	static Value UNION(child_list_t<LogicalType> members, uint8_t tag, Value value); // NOLINT
@@ -910,6 +910,8 @@ public:
 	static string GetEnvVariable(const string &name);
 
 	string JoinPath(const string &a, const string &path);
+	//! The last non-empty component of a path.
+	string ExtractName(const string &path);
 	string ExpandPath(const string &path);
 	bool IsPathAbsolute(const string &path);
 	bool DirectoryExists(const string &directory);
@@ -1282,12 +1284,24 @@ public:
 	LogicalType return_type;
 };
 
-struct TableFunctionBindInput {
-	vector<Value> inputs;
-	vector<pair<Identifier, Value>> named_parameters;
+//! The named arguments of a table-function call, looked up case-insensitively like the engine's.
+class NamedParameterMap : public vector<pair<Identifier, Value>> {
+public:
+	iterator find(const string &name) {
+		return std::find_if(begin(), end(), [&](const value_type &entry) {
+			return StringUtil::CIEquals(entry.first.GetIdentifierName(), name);
+		});
+	}
 };
 
-struct TableFunctionInitInput {};
+struct TableFunctionBindInput {
+	vector<Value> inputs;
+	NamedParameterMap named_parameters;
+};
+
+struct TableFunctionInitInput {
+	optional_ptr<const FunctionData> bind_data;
+};
 
 struct TableFunctionInput {
 	optional_ptr<const FunctionData> bind_data;
@@ -1295,8 +1309,7 @@ struct TableFunctionInput {
 };
 
 typedef unique_ptr<FunctionData> (*table_function_bind_t)(ClientContext &context, TableFunctionBindInput &input,
-                                                          vector<LogicalType> &return_types,
-                                                          vector<Identifier> &names);
+                                                          vector<LogicalType> &return_types, vector<Identifier> &names);
 typedef unique_ptr<GlobalTableFunctionState> (*table_function_init_global_t)(ClientContext &context,
                                                                              TableFunctionInitInput &input);
 typedef void (*table_function_t)(ClientContext &context, TableFunctionInput &data, DataChunk &output);
@@ -1325,8 +1338,7 @@ public:
 	ScalarFunction(vector<LogicalType> arguments, LogicalType return_type, scalar_function_t function_p)
 	    : ScalarFunction(string(), std::move(arguments), std::move(return_type), function_p) {
 	}
-	ScalarFunction(string name_p, vector<LogicalType> arguments, LogicalType return_type,
-	               scalar_function_t function_p);
+	ScalarFunction(string name_p, vector<LogicalType> arguments, LogicalType return_type, scalar_function_t function_p);
 
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
@@ -1408,7 +1420,6 @@ public:
 //===--------------------------------------------------------------------===//
 namespace duckdb {
 
-using std::to_string;
 using duckdb_aws_shim::child_list_t;
 using duckdb_aws_shim::const_char_ptr_cast;
 using duckdb_aws_shim::const_data_ptr_cast;
@@ -1423,9 +1434,9 @@ using duckdb_aws_shim::make_uniq;
 using duckdb_aws_shim::MaxValue;
 using duckdb_aws_shim::MinValue;
 using duckdb_aws_shim::NumericCast;
+using duckdb_aws_shim::STANDARD_VECTOR_SIZE;
 using duckdb_aws_shim::unique_lock;
 using duckdb_aws_shim::UnsafeNumericCast;
-using duckdb_aws_shim::STANDARD_VECTOR_SIZE;
 using std::make_pair;
 using std::map;
 using std::mutex;
@@ -1433,6 +1444,7 @@ using std::pair;
 using std::set;
 using std::shared_ptr;
 using std::string;
+using std::to_string;
 using std::unique_ptr;
 using std::unordered_map;
 using std::unordered_set;
