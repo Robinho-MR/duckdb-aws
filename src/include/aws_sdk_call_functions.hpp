@@ -1,7 +1,8 @@
 #pragma once
 
+#include "aws_duckdb_shim.hpp"
+
 namespace duckdb {
-class ExtensionLoader;
 
 //! The two aws_sdk_call entry points - the table function aws_sdk_call(op, inputs :=,
 //! output_format :=, options :=) and the scalar aws_sdk_call(op, inputs :=, options :=) returning

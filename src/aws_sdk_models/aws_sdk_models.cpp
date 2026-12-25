@@ -1,14 +1,7 @@
 #include "aws_sdk_models.hpp"
 
 #include "aws_sdk_customizations.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/file_system.hpp"
-#include "duckdb/common/mutex.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/main/client_context.hpp"
-#include "duckdb/main/database.hpp"
-#include "duckdb/storage/object_cache.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include "aws_json.hpp"
 #include <algorithm>

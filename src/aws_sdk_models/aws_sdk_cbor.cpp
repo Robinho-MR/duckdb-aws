@@ -11,10 +11,7 @@
 #include "aws_sdk_cbor.hpp"
 #include "aws_sdk_wire.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/types/blob.hpp"
-#include "duckdb/common/types/string_type.hpp"
-#include "utf8proc_wrapper.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <cmath>
 #include <cstring>

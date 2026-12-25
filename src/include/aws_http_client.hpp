@@ -48,15 +48,25 @@ bool IsAwsSdkInitialized();
 //! included, inherit it). The binding is thread-local and does NOT propagate to
 //! threads the extension starts: a thread that builds its own AWS client has to
 //! establish its own.
+//! Core's HTTP layer sends GET only; the other methods need an httpfs-provided
+//! transport, autoloaded here. Throws when none can be loaded;
+//! `suggest_sdk_fallback`: only the SDK-bridge path may point at the
+//! aws_network_calls_via_duckdb opt-out, which does not apply to aws_sdk_call.
+void RequireTransport(const InstanceRef &db, bool suggest_sdk_fallback = false);
+
+//! A URL with a '/' after its authority ("https://host" -> "https://host/"),
+//! which DuckDB's HTTP layer requires and SigV4 signs anyway.
+std::string EnsureUrlHasPath(std::string url);
+
 class AwsInstanceBinding {
 public:
-  explicit AwsInstanceBinding(const InstanceRef &db);
-  ~AwsInstanceBinding();
-  AwsInstanceBinding(const AwsInstanceBinding &) = delete;
-  AwsInstanceBinding &operator=(const AwsInstanceBinding &) = delete;
+	explicit AwsInstanceBinding(const InstanceRef &db);
+	~AwsInstanceBinding();
+	AwsInstanceBinding(const AwsInstanceBinding &) = delete;
+	AwsInstanceBinding &operator=(const AwsInstanceBinding &) = delete;
 
 private:
-  std::optional<InstanceRef> previous;
+	std::optional<InstanceRef> previous;
 };
 
 } // namespace duckdb_aws

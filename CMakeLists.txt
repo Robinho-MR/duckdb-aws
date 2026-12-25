@@ -23,12 +23,17 @@ if(NOT DUCKDB_AWS_GIT_SHA)
 endif()
 add_compile_definitions(DUCKDB_AWS_GIT_SHA="${DUCKDB_AWS_GIT_SHA}")
 
+# The aws_sdk_models source lists (library core + extension-only part) live next
+# to the library.
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/aws_sdk_models/sources.cmake)
+
 set(EXTENSION_SOURCES
     src/arn.cpp
     src/arn_storage.cpp
     src/aws_default_secret_storage.cpp
     src/aws_extension.cpp
     src/aws_http_client.cpp
+    src/aws_sdk_bridge.cpp
     src/aws_secret.cpp
     src/cloudformation_functions.cpp
     src/create_aws_legacy_function_stubs.cpp
@@ -47,6 +52,68 @@ set(EXTENSION_SOURCES
     src/s3_resource.cpp
     src/utils/host_extension.cpp
     src/utils/utils.cpp)
+foreach(src IN LISTS AWS_SDK_MODELS_EXTENSION_SOURCES_REL)
+  list(APPEND EXTENSION_SOURCES src/aws_sdk_models/${src})
+endforeach()
+
+# The fixed test-suite table functions (aws_sdk_call_api_tests,
+# aws_sdk_call_api_probe, aws_xml_tests, aws_sdk_customizations_tests) are left
+# out of release builds; test builds (CI, local development) enable them with
+# -DAWS_SDK_CALL_TEST_FUNCTIONS=ON (e.g. make
+# EXT_FLAGS=-DAWS_SDK_CALL_TEST_FUNCTIONS=ON).
+option(AWS_SDK_CALL_TEST_FUNCTIONS
+       "Compile and register the aws_sdk_call test-suite table functions" OFF)
+if(AWS_SDK_CALL_TEST_FUNCTIONS)
+  # Directory-scoped on purpose: the aws_sdk_customizations_tests body lives in
+  # the library core, which is created by the include() below.
+  add_compile_definitions(DUCKDB_AWS_SDK_CALL_TEST_FUNCTIONS=1)
+  foreach(src IN LISTS AWS_SDK_MODELS_TEST_FUNCTION_SOURCES_REL)
+    list(APPEND EXTENSION_SOURCES src/aws_sdk_models/${src})
+  endforeach()
+endif()
+
+# AWS_BAKED_SERVICES restricts which generated service models compile in: a
+# semicolon list of service names, or "all". Default: all services (~4.5 MB
+# compressed); on wasm the six the typed functions use, because the extra
+# download matters in a browser and the rest stays reachable via
+# aws_sdk_models_source.
+if(EMSCRIPTEN)
+  set(AWS_BAKED_SERVICES_DEFAULT
+      "cloudformation;rds;redshift;redshift-serverless;s3;s3tables")
+else()
+  set(AWS_BAKED_SERVICES_DEFAULT "all")
+endif()
+set(AWS_BAKED_SERVICES
+    "${AWS_BAKED_SERVICES_DEFAULT}"
+    CACHE
+      STRING
+      "Baked AWS service models: a semicolon list of botocore service names, or \"all\""
+)
+
+# The aws_sdk_models library core, baked models and per-service model targets;
+# see src/aws_sdk_models/aws_sdk_models.cmake. Everything is linked into the
+# loadable extension, so it is position independent and keeps its symbols to
+# itself.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/aws_sdk_models/aws_sdk_models.cmake)
+unset(CMAKE_CXX_VISIBILITY_PRESET)
+unset(CMAKE_VISIBILITY_INLINES_HIDDEN)
+if(AWS_BAKED_SERVICES STREQUAL "all" OR AWS_BAKED_SERVICES STREQUAL "")
+  set(AWS_SELECTED_BAKED_SERVICES "all")
+else()
+  set(AWS_SELECTED_BAKED_SERVICES ${AWS_BAKED_SERVICES})
+endif()
+
+# The engine vocabulary the library is written in, on the stable C++ API
+# (src/include/aws_duckdb_shim.hpp): extension-local, so outside the shared
+# source lists.
+target_sources(
+  duckdb_aws_sdk_models
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/aws_sdk_models/aws_duckdb_shim.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/src/aws_sdk_models/aws_duckdb_shim_cxx.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/src/aws_sdk_models/aws_md5.cpp)
 
 # On wasm the loadable target is an archive and DuckDB produces the side module
 # in a separate emcc step that links only what this variable names;
@@ -77,7 +144,13 @@ find_package(
 build_loadable_extension_capi_unstable(${TARGET_NAME} "" ${EXTENSION_SOURCES})
 target_include_directories(${TARGET_NAME}_loadable_extension
                            PRIVATE $<BUILD_INTERFACE:${AWSSDK_INCLUDE_DIRS}>)
+# The library core carries no aws-sdk-cpp: it needs the stable C++ API (its
+# shim) and zlib (the baked model blobs decompress through it).
+target_link_libraries(duckdb_aws_sdk_models duckdb_cpp_api_loadable ZLIB::ZLIB)
+
 target_link_libraries(${TARGET_NAME}_loadable_extension duckdb_cpp_api_loadable
-                      ${AWSSDK_LINK_LIBRARIES})
+                      ${AWSSDK_LINK_LIBRARIES} ZLIB::ZLIB)
+duckdb_aws_sdk_models_link(${TARGET_NAME}_loadable_extension SERVICES
+                           ${AWS_SELECTED_BAKED_SERVICES})
 target_compile_definitions(${TARGET_NAME}_loadable_extension
                            PRIVATE DUCKDB_CPP_API_LOADABLE)

@@ -1,9 +1,6 @@
 #include "aws_body_stats.hpp"
 
-#include "duckdb/common/map.hpp"
-#include "duckdb/common/mutex.hpp"
-#include "duckdb/common/printer.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <chrono>
 #include <cstdlib>

@@ -10,10 +10,8 @@
 // declarations (credentials providers, secrets) belong in utils/utils.hpp, which is
 // extension-only.
 
-#include "duckdb.hpp"
+#include "aws_duckdb_shim.hpp"
 #include "aws_sigv4.hpp"
-#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 namespace duckdb {
 

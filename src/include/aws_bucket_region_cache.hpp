@@ -14,13 +14,9 @@
 // another partition), each entitled to its own region for the same name.
 //===--------------------------------------------------------------------===//
 
-#include "duckdb/common/common.hpp"
-#include "duckdb/common/mutex.hpp"
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
-class DatabaseInstance;
 
 class AwsBucketRegionCache {
 public:

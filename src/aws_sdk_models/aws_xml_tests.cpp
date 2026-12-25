@@ -5,10 +5,8 @@
 #include "aws_sdk_wire.hpp"
 #include "aws_xml.hpp"
 
-#include "duckdb.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
-#include "utils/utils.hpp"
+#include "aws_duckdb_shim.hpp"
+#include "aws_sdk_models_seams.hpp"
 
 #include <functional>
 

@@ -14,7 +14,7 @@
 // attribution tables in the benchmark report. A disabled counter costs one branch.
 //===--------------------------------------------------------------------===//
 
-#include "duckdb/common/types.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 

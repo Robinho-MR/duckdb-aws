@@ -1,6 +1,6 @@
 #include "aws_sdk_call_functions.hpp"
 
-#include "aws_http_client.hpp"
+#include "aws_sdk_http.hpp"
 #include "aws_sdk_call.hpp"
 #include "aws_body_stats.hpp"
 #include "aws_sdk_customizations.hpp"
@@ -8,19 +8,11 @@
 #include "aws_sdk_eventstream.hpp"
 #include "aws_sdk_interpreter.hpp"
 #include "aws_sdk_wire.hpp"
-#include "utils/utils.hpp"
+#include "aws_sdk_models_seams.hpp"
 
-#include "duckdb.hpp"
-#include "duckdb/common/error_data.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/blob.hpp"
-#include "utf8proc_wrapper.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
-#include "duckdb/execution/expression_executor_state.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/main/database.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
+#include <aws/core/utils/memory/stl/AWSString.h>
+
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 

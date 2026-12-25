@@ -12,15 +12,12 @@
 
 #include "aws_sdk_models.hpp"
 #include "aws_sigv4.hpp"
-#include "duckdb/common/case_insensitive_map.hpp"
-#include "duckdb/common/types/value.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <functional>
 #include <memory>
 
 namespace duckdb {
-class ClientContext;
-class DatabaseInstance;
 
 //! How retry delays are computed. STANDARD is botocore's standard retry mode: full-jitter
 //! exponential backoff, delay = min(cap, rand() * base * 2^(attempt-1)), base 1 s, cap 20 s.

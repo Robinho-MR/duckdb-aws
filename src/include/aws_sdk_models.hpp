@@ -1,11 +1,7 @@
 #pragma once
 
 #include "aws_baked_models.hpp"
-#include "duckdb.hpp"
-#include "duckdb/common/case_insensitive_map.hpp"
-#include "duckdb/common/mutex.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 
@@ -313,8 +309,6 @@ AwsRawModelFiles ReadAwsRawModelFiles(ClientContext &context, const AwsServiceMo
 
 //! Decompress a baked blob (stored as string-literal chunks; see aws_baked_models.hpp).
 string InflateBakedAwsBlob(const BakedAwsBlob &blob);
-
-class FileSystem;
 
 //! Validate the spelling of an aws_sdk_models_source value without touching the filesystem:
 //! the empty string is refused with a message listing the three accepted forms, and the

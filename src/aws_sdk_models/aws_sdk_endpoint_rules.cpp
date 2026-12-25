@@ -12,10 +12,7 @@
 #include "aws_sdk_endpoint_rules.hpp"
 
 #include "aws_sdk_customizations.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include "aws_json.hpp"
 #include <cstring>

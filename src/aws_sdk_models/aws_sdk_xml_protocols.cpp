@@ -19,12 +19,9 @@
 #include "aws_uri.hpp"
 #include "aws_xml.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/optional_ptr.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <cmath>
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/blob.hpp"
 
 namespace duckdb {
 

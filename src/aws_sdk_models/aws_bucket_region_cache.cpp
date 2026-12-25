@@ -1,7 +1,6 @@
 #include "aws_bucket_region_cache.hpp"
 
-#include "duckdb/main/database.hpp"
-#include "duckdb/storage/object_cache.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <chrono>
 #include <cstdlib>

@@ -3,7 +3,7 @@
 #include "aws_crc.hpp"
 #include "aws_sha256.hpp"
 
-#include "duckdb/common/crypto/md5.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <cstdint>
 #include <vector>

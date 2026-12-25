@@ -32,9 +32,7 @@
 #include "aws_sdk_models.hpp"
 
 #include "aws_sdk_customizations.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include <algorithm>
 #include "aws_json.hpp"

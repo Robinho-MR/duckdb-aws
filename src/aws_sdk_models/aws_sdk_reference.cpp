@@ -5,18 +5,14 @@
 //! aws_sdk_call_xml_stub.test); the conformance harness under scripts/aws_sdk_call_conformance
 //! checks the serializers against botocore.
 
-#include "aws_http_client.hpp"
+#include "aws_sdk_http.hpp"
 #include "aws_sdk_call.hpp"
 #include "aws_sdk_call_functions.hpp"
 #include "aws_sdk_endpoint_rules.hpp"
 #include "aws_sdk_interpreter.hpp"
-#include "aws_client.hpp"
-#include "utils/utils.hpp"
+#include "aws_sdk_models_seams.hpp"
 
-#include "duckdb.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/main/database.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 

@@ -1,7 +1,6 @@
 #include "aws_xml.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 

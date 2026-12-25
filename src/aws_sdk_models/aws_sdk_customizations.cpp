@@ -24,11 +24,7 @@
 #include "aws_sdk_wire.hpp"
 #include "aws_uri.hpp"
 #include "aws_xml.hpp"
-#include "duckdb.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/blob.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
+#include "aws_duckdb_shim.hpp"
 #include "aws_sdk_models_seams.hpp"
 
 #include "aws_checksums.hpp"

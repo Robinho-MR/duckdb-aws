@@ -24,10 +24,7 @@
 //  - mismatched/unclosed tags and trailing garbage are errors
 //===--------------------------------------------------------------------===//
 
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/common/vector.hpp"
-#include "duckdb/common/pair.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 

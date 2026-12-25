@@ -2,11 +2,7 @@
 
 #include "aws_sdk_call.hpp"
 #include "aws_sdk_models.hpp"
-#include "duckdb/common/case_insensitive_map.hpp"
-#include "duckdb/common/pair.hpp"
-#include "duckdb/common/types/value.hpp"
-#include "duckdb/main/http/http_retry_budget.hpp"
-#include "duckdb/main/http/http_util.hpp"
+#include "aws_duckdb_shim.hpp"
 
 #include "aws_sigv4.hpp"
 #include "aws_json.hpp"
@@ -14,8 +10,6 @@
 #include <chrono>
 
 namespace duckdb {
-class ClientContext;
-class DatabaseInstance;
 
 //! The retry budget and clock of ONE logical page, shared by every send the page makes -
 //! admitted retries AND corrected re-sends (the S3 region redirect). Attempts keep

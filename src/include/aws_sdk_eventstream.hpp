@@ -9,7 +9,7 @@
 #include "aws_sdk_models.hpp"
 
 #include "aws_json.hpp"
-#include "duckdb/common/types/value.hpp"
+#include "aws_duckdb_shim.hpp"
 
 namespace duckdb {
 
