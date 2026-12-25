@@ -520,9 +520,11 @@ void RegisterLoader(cx::Extension &extension, cx::Factory &factory, duckdb_aws_s
 	}
 }
 
-//! SET-time validation of aws_sdk_models_source: 'baked' or an existing botocore-layout
-//! folder, resolved to an absolute path so the value - also the model cache key - does not
-//! depend on the working directory at lookup time.
+//! SET-time validation of aws_sdk_models_source: 'baked', 'cli' (the AWS CLI / botocore model
+//! search path) or an existing botocore-layout folder. A folder is resolved to an absolute path
+//! so the value - also the model cache key - does not depend on the working directory at
+//! lookup time; 'cli' resolves its whole search path here for the same reason, and a missing
+//! CLI fails the SET, not the first call.
 void UpdateAwsSdkModelsSource(cx::CustomOption::UpdateInput &input) {
 	if (input.IsReset()) {
 		return;
@@ -538,6 +540,10 @@ void UpdateAwsSdkModelsSource(cx::CustomOption::UpdateInput &input) {
 		auto value = duckdb_aws_shim::StringValue::Get(parameter.DefaultCastAs(LogicalType(LogicalTypeId::VARCHAR)));
 		auto &fs = duckdb_aws_shim::FileSystem::GetFileSystem(scope.Facade());
 		auto normalized = duckdb::NormalizeAwsModelsSource(fs, value, "aws_sdk_models_source");
+		if (normalized == "cli") {
+			duckdb::StoreAwsCliModelsSearchPath(
+			    scope.Facade(), duckdb::ResolveAwsCliModelsSearchPath(fs, "aws_sdk_models_source"));
+		}
 		input.SetValue(ToCxx(ShimValue(std::move(normalized)), factory));
 	} catch (...) {
 		RethrowAsCxx();
@@ -553,8 +559,12 @@ void RegisterAwsSdkCallFunctions(cx::Extension &extension, cx::Context &context)
 	auto models_source = cx::CustomOption::Create(factory);
 	models_source.SetName("aws_sdk_models_source")
 	    .SetDescription("Where aws_sdk_call reads AWS service models from: 'baked' (the default, the models "
-	                    "compiled into the extension) or a botocore-layout folder "
-	                    "(<folder>/<service>/<api-version>/service-2.json).")
+	                    "compiled into the extension), a botocore-layout folder "
+	                    "(<folder>/<service>/<api-version>/service-2.json), or 'cli' (the AWS CLI / botocore "
+	                    "search path: ~/.aws/models, the AWS_DATA_PATH folders, then the installed CLI's own "
+	                    "data directory, first folder carrying a service wins; refused at SET when no "
+	                    "installed CLI is found). Whatever is configured is the ONLY model source - a service "
+	                    "absent from it is unknown even when a baked model exists.")
 	    .SetType(factory.CreateType(cx::LogicalTypeId::VARCHAR))
 	    .SetDefaultValue(cx::Value::Create(factory, cx::varchar_t(std::string_view("baked"))))
 	    .SetDefaultScope(cx::SettingScope::GLOBAL)

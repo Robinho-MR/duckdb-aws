@@ -628,6 +628,14 @@ bool Utf8Proc::IsValid(const char *s, size_t len) {
 	return AnalyzeUtf8(s, len) == Utf8Problem::NONE;
 }
 
+string FileSystem::GetEnvVariable(const string &name) {
+	if (name.empty()) {
+		return string();
+	}
+	const char *value = std::getenv(name.c_str());
+	return value ? string(value) : string();
+}
+
 //===--------------------------------------------------------------------===//
 // Printer, compression, time, UUID
 //===--------------------------------------------------------------------===//

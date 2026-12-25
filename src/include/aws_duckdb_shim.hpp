@@ -906,6 +906,8 @@ public:
 
 	static FileSystem &GetFileSystem(ClientContext &context);
 	static string GetWorkingDirectory();
+	//! The environment variable's value; empty when unset.
+	static string GetEnvVariable(const string &name);
 
 	string JoinPath(const string &a, const string &path);
 	string ExpandPath(const string &path);
