@@ -10,6 +10,13 @@
 
 namespace duckdb_aws {
 
+//! Runs Aws::InitAPI exactly once per process, on the first code path that
+//! actually needs the SDK (credential providers, SDK client configuration,
+//! profile loading). LOAD itself never calls it, which keeps extension init at
+//! a few ms. The extension never shuts the SDK down (LOAD can run for several
+//! databases of one process; duckdb/duckdb#28518).
+void EnsureAwsSdkInitialized();
+
 //! Build a ClientConfiguration with the detected CA file path applied (if any).
 //! Required because libcurl is statically linked from a RHEL-based manylinux
 //! image, so its default CA path is /etc/pki/tls/certs/ca-bundle.crt, which

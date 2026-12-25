@@ -28,6 +28,10 @@ extern const char *const NETWORK_VIA_DUCKDB_SETTING;
 //! constructed.
 void RegisterDuckDBAwsHttpClientFactory(const InstanceRef &db);
 
+//! Whether EnsureAwsSdkInitialized has run in this process. Test support: the
+//! lazy-init guard asserts LOAD never trips it (aws_sdk_initialized()).
+bool IsAwsSdkInitialized();
+
 //! Binds AWS SDK client construction on the current thread to a
 //! DatabaseInstance.
 //!

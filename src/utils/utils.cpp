@@ -231,6 +231,10 @@ string GetSecretString(const Secret &secret, const string &key) {
 
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider>
 CredentialsProviderFromSecret(const Secret &secret, const string &service) {
+  // Deliberately NOT EnsureAwsSdkInitialized(): SimpleAWSCredentialsProvider
+  // is an inline value holder (three strings, GetAWSCredentials returns the
+  // member; no logging, no custom memory management in this build), so the
+  // static-key path stays SDK-init-free.
   auto key_id = GetSecretString(secret, "key_id");
   auto secret_key = GetSecretString(secret, "secret");
   auto session_token = GetSecretString(secret, "session_token");

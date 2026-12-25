@@ -1,4 +1,7 @@
 #include "aws_http_client.hpp"
+#include "aws_client.hpp"
+
+#include <aws/core/Aws.h>
 
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/http/HttpClient.h>
@@ -365,6 +368,43 @@ public:
 };
 
 } // namespace
+
+static std::atomic<bool> sdk_initialized{false};
+
+void EnsureAwsSdkInitialized() {
+  // LOAD can run for several databases of one process at the same time
+  // (duckdb/duckdb#28518). The SDK's initialization is process state and is
+  // not thread safe, so it happens exactly once per process - on the first
+  // SDK-needing code path rather than at LOAD - and the extension never shuts
+  // it down. The HTTP client factory may already be installed by then
+  // (RegisterDuckDBAwsHttpClientFactory runs at LOAD): InitAPI finds a non-null
+  // factory and only calls its InitStaticState.
+  static std::once_flag initialized;
+  std::call_once(initialized, [] {
+    Aws::SDKOptions options;
+    // Without these two overrides InitAPI builds its default CRT io stack: an
+    // event loop group with one thread PER CORE plus an 8-thread host resolver
+    // and a default TLS client context. No CRT-based client runs in this build
+    // (the SDK's curl client and DuckDB's transport carry every request), so a
+    // 1-thread group and resolver keep the SDK's invariants at a fraction of
+    // the cost and the TLS context is skipped.
+    options.ioOptions.clientBootstrap_create_fn = []() {
+      Aws::Crt::Io::EventLoopGroup event_loop_group(1);
+      Aws::Crt::Io::DefaultHostResolver resolver(event_loop_group, 1, 1);
+      auto bootstrap = Aws::MakeShared<Aws::Crt::Io::ClientBootstrap>(
+          "DuckDBAwsInit", event_loop_group, resolver);
+      bootstrap->EnableBlockingShutdown();
+      return bootstrap;
+    };
+    options.ioOptions.tlsConnectionOptions_create_fn = []() {
+      return std::shared_ptr<Aws::Crt::Io::TlsConnectionOptions>();
+    };
+    Aws::InitAPI(options);
+    sdk_initialized.store(true);
+  });
+}
+
+bool IsAwsSdkInitialized() { return sdk_initialized.load(); }
 
 void RegisterDuckDBAwsHttpClientFactory(const InstanceRef &db) {
   // NOTE: Aws::Http::SetHttpClientFactory is process-global, so with several
