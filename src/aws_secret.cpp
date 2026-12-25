@@ -106,6 +106,7 @@ static void ParseCoreS3Config(Factory &factory, const AwsSecretInput &input,
                             "session_token",
                             "url_style",
                             "use_ssl",
+                            "requester_pays",
                             "s3_url_compatibility_mode",
                             "http_proxy",
                             "http_proxy_username",
@@ -993,6 +994,9 @@ void CreateAwsSecretFunctions::Register(Extension &extension,
     cred_chain_function.AddNamedParameter("url_style", varchar);
     cred_chain_function.AddNamedParameter("use_ssl", boolean);
     cred_chain_function.AddNamedParameter("url_compatibility_mode", boolean);
+    // Same as REQUESTER_PAYS on the httpfs `config` provider: httpfs reads it
+    // from the secret when signing
+    cred_chain_function.AddNamedParameter("requester_pays", boolean);
 
     cred_chain_function.AddNamedParameter("assume_role_arn", varchar);
     cred_chain_function.AddNamedParameter("external_id", varchar);
