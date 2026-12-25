@@ -28,6 +28,78 @@ Point `VCPKG_TOOLCHAIN_PATH` at that checkout when building:
 VCPKG_TOOLCHAIN_PATH=~/vcpkg/scripts/buildsystems/vcpkg.cmake GEN=ninja make
 ```
 
+## Credentials and S3 endpoints
+
+The main credential documentation lives on the
+[AWS page of the DuckDB documentation](https://duckdb.org/docs/extensions/aws). The recipes
+below answer recurring questions.
+
+### Reading public buckets
+
+Loading the extension registers a default secret that picks up ambient credentials
+(environment variables, profiles, instance metadata). A public bucket must be read
+*unsigned*: a request signed with credentials that lack access to the bucket is rejected
+with HTTP 403 even though anonymous access would succeed. Create a credential-less secret
+scoped to the bucket:
+
+```sql
+CREATE SECRET pub (TYPE s3, PROVIDER none, SCOPE 's3://my-public-bucket');
+```
+
+or disable the default secret altogether with `SET aws_default_credentials = false;`.
+
+When `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are set in the environment, one more
+step is needed: httpfs also copies those variables into its global `s3_access_key_id` /
+`s3_secret_access_key` settings at load, and global settings fill in any field the matched
+secret does not provide. Disable that fallback as well:
+
+```sql
+SET enable_global_s3_configuration = false;
+```
+
+### Custom S3 endpoints, including `host:port`
+
+An S3-compatible endpoint on a custom port works directly in the secret — no legacy
+`SET s3_*` settings are needed:
+
+```sql
+CREATE SECRET local_s3 (
+    TYPE s3, KEY_ID 'xxx', SECRET 'yyy', REGION 'us-east-1',
+    ENDPOINT 'localhost:3900', USE_SSL false, URL_STYLE 'path');
+SELECT * FROM read_parquet('s3://bucket/file.parquet');
+```
+
+### Endpoints from the AWS configuration
+
+`PROVIDER credential_chain` secrets of `TYPE s3` resolve a
+[configured endpoint](https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html)
+the way the AWS SDKs do, in this order:
+
+1. the `AWS_ENDPOINT_URL_S3` environment variable,
+2. the `AWS_ENDPOINT_URL` environment variable,
+3. `endpoint_url` under the profile's `services` section in `~/.aws/config`,
+4. `endpoint_url` set directly on the profile.
+
+An explicit `ENDPOINT` in the `CREATE SECRET` statement overrides all of these, and
+`AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` / `ignore_configured_endpoint_urls` disable them.
+The profile's `addressing_style` key is not read; use `URL_STYLE 'path'` in the
+`CREATE SECRET` statement when the endpoint needs path-style requests. Secrets created
+with the default `config` provider (plain `CREATE SECRET (TYPE s3, ...)` without
+`PROVIDER credential_chain`) do not read the AWS configuration files at all.
+
+### Migrating from `load_aws_credentials`
+
+The `load_aws_credentials()` table function was removed. Use
+
+```sql
+CREATE SECRET aws_creds (TYPE s3, PROVIDER credential_chain);
+-- or, for a named profile:
+CREATE SECRET aws_creds (TYPE s3, PROVIDER credential_chain, CHAIN 'config', PROFILE 'my_profile');
+```
+
+A profile that exists only in `~/.aws/credentials` (and not in `~/.aws/config`) works:
+both files are read and merged.
+
 ## CloudFormation, Quack, and Redshift setup
 
 The setup command reuses `scripts/redshift/create_cluster.sh`, creates a Quack stack through DuckDB's `cloudformation_create_stack`, discovers both resources' security groups, and allows Quack to reach Redshift's actual database port. It then registers the stack, attaches Quack, installs temporary AWS credentials on the remote server, and queries the TICKIT `category` table through Redshift.
@@ -647,6 +719,132 @@ Signatures:
 
 - `aws_system_table_families()`
 <!-- /generated -->
+
+## Calling any AWS API: `aws_sdk_call`
+
+`aws_sdk_call` calls any operation of any AWS service directly from SQL. There is no
+per-service client code: the extension embeds the service models that the AWS CLI and
+botocore are generated from, and a model-driven interpreter builds, signs, sends and
+parses each request from them. Operations are named in CLI vocabulary.
+
+```sql
+-- as a table: one row per item of the primary result key, model-typed columns
+FROM aws_sdk_call('sts get-caller-identity', options := {region: 'eu-central-1'});
+FROM aws_sdk_call('s3 list-buckets');
+FROM aws_sdk_call('ec2 describe-instances', inputs := {Filters: [{Name: 'instance-type', Values: ['t3.micro']}]});
+
+-- as a scalar: one call per row, the whole response as a VARIANT
+SELECT aws_sdk_call('sts get-caller-identity', options := {region: 'eu-central-1'});
+SELECT name, aws_sdk_call('s3 get-bucket-location', inputs := {Bucket: name}).LocationConstraint
+FROM aws_sdk_call('s3 list-buckets');
+```
+
+Both entry points share one signature: `op` is positional (`'<service> <operation>'`),
+`inputs` and `options` are keyword-only and may be omitted. `inputs` is the operation's
+input as a STRUCT (or the JSON string `aws <service> <operation> --cli-input-json` would
+take); the table function additionally accepts `output_format := 'columns'` (default) or
+`'variant'`.
+
+Options (`options := {...}`):
+
+- `region`, `endpoint`, `secret` - where to send the call and which secret signs it. The
+  region falls back to the secret's region, `s3_region`, `AWS_REGION`/`AWS_DEFAULT_REGION`
+  and the profile, in that order; the secret falls back to the default AWS secret.
+- `unsigned` - send the request anonymously (awscli `--no-sign-request`): credentials are
+  never resolved and no `Authorization` header is sent. Refused together with `secret` - a
+  named identity contradicts "anonymous".
+- `retry` (a count, or `{mode, max_attempts, base, cap}`), `timeout`, `max_body_size`.
+  The body bound stops a success-status GET receive early, at the bound; every other
+  response travels DuckDB's buffering HTTP paths (POST/PUT/DELETE bodies, and error
+  bodies of any method), where the bound limits what is ACCEPTED and parsed - an
+  oversized body still becomes a `ResponseTooLarge` error row, but its bytes were
+  received before the check. Enforcing the bound while those bytes arrive needs a
+  streaming hook in DuckDB's HTTP layer for these paths.
+- `paginate` (default true for operations with a paginator), `max_items`, `page_size`,
+  `empty_status` - the paging controls of the CLI.
+- `fips`, `dualstack`, `force_path_style`, `accelerate` - endpoint flavors.
+- `on_error` - `'status'` (default) or `'raise'`, see below.
+- `dry_run` - build and sign the request without sending it; the result carries it as
+  `call_request` (method, url, headers, body), with the real call's output columns NULL.
+- `disable_request_compression`, `request_min_compression_size_bytes`, `models_source`.
+
+Every result starts with a `call_status` column (`type`, `http_status`, `error_code`,
+`error_message`, `request_id`, paging fields). There are two error channels: a **service**
+error (the call reached AWS and AWS said no) is a row whose `call_status` tells the story,
+so a listing over many accounts or regions does not abort on the first denied call
+(`on_error := 'raise'` turns it into an exception); a **bind-time refusal** - an unknown
+service, operation or input member, a missing required member, an unimplemented model
+trait - is always an exception, raised before anything is sent.
+
+The interpreter never sends a best-effort request. A model expresses wire behaviour
+through traits, and resolving an operation collects every trait it depends on and refuses
+the operation up front - `dry_run` included - unless every one of them is implemented.
+`aws_sdk_implemented_traits()` lists the implemented set; `aws_sdk_resolve_endpoint(op,
+options)` shows the endpoint a call would use; `aws_sdk_customizations()` lists the
+botocore-parity customizations applied on top of the models.
+
+The models come from [botocore](https://github.com/boto/botocore) (Apache-2.0; see
+[NOTICE](NOTICE)), stored compressed per service and decompressed lazily on first use.
+
+- `aws_sdk_models_version()` reports the baked provenance:
+  `STRUCT(botocore_version, botocore_commit, botocore_date, service_count,
+  generated_service_count)` - `service_count` is what this build compiled in,
+  `generated_service_count` what the generator emitted (they differ only when
+  `AWS_BAKED_SERVICES` restricts the set).
+- `aws_sdk_models_sources()` lists the places the configured source reads, one row per
+  place in precedence order: `position`, `source` (`baked`/`cli`/`path`), `location` (the
+  folder; NULL for the baked models), `exists`, `service_count`, and `botocore_version`
+  when something readable names the revision — the baked models answer their generator's
+  version, a git checkout HEAD's commit, a pip-installed botocore its package version, the
+  AWS CLI v2 bundle nothing (NULL). `baked` and a folder are one row; `cli` is one row per
+  search-path folder.
+- `aws_sdk_models()` lists the services the configured source offers, one row per service:
+  `service`, its latest `api_version`, `source`, `location` (the folder the service
+  resolves from — under `cli`, the first search-path folder carrying it) and `loaded`
+  (whether the model is already parsed into the cache). `aws_sdk_models(all_sources :=
+  true)` appends every model still cached under a source that is *not* the configured one:
+  switching sources never evicts a cache, and this shows what the other caches hold.
+- `aws_sdk_models_source` picks where the models come from. The default, `baked`, is the
+  set compiled into the extension. `SET aws_sdk_models_source = '/path/to/botocore/data'`
+  switches to a local folder in botocore layout
+  (`<folder>/<service>/<api-version>/service-2.json`), which is then the **only** model
+  source: a service absent from the folder is unknown, even when a baked model of it
+  exists. Each model file may also be gzipped (`service-2.json.gz` — the form a
+  pip-installed botocore ships); the plain `.json` form is read first, like botocore, and
+  an api-version directory counts only when it carries the service model in one of the two
+  forms. A `*.sdk-extras.json` overlay next to a model file is deep-merged over it at
+  load, exactly as botocore's loader does; the same overlays are folded into the baked
+  models, so a service with extras behaves identically from `baked` and from a folder.
+  `SET aws_sdk_models_source = 'cli'` reads models the way the AWS CLI does, searching in
+  botocore's order: `~/.aws/models` (`~` follows DuckDB's `home_directory` setting), each
+  `AWS_DATA_PATH` folder, then the installed CLI's own data directory — the first `aws` on
+  `PATH` (symlinks resolved) that has `awscli/botocore/data` next to the binary (the CLI
+  v2 layout; an `aws` without that directory, such as a v1 CLI, is skipped, and a
+  pip-installed botocore's package data is *not* part of `cli` — point a folder source at
+  it instead). The first folder carrying a service wins, per service. The whole
+  search path is resolved at SET: relative `AWS_DATA_PATH` entries bind to the working
+  directory then, and when no installed CLI is found the SET itself fails, naming the
+  probed locations. A folder literally named `cli` is spelled `./cli`. A relative folder
+  is resolved to an absolute path at SET, and the folder must exist. The per-call form is
+  `options.models_source`.
+- The baked set is selectable at build time with the CMake option `AWS_BAKED_SERVICES`
+  (semicolon list of botocore service names, or `all`, the default). Wasm builds default
+  to `cloudformation;rds;redshift;redshift-serverless;s3;s3tables` to keep the browser
+  download small; reaching the rest needs a folder source (which is then the only model
+  source).
+- `scripts/pack_aws_models.py` regenerates `src/aws_sdk_models/aws_models/` from a botocore
+  checkout.
+
+### Seeing which secret and region a call resolves to
+
+A `dry_run` call builds and signs the request without sending it, so it shows exactly what
+would go on the wire - the host carries the resolved region:
+
+```sql
+SELECT aws_sdk_call('sts get-caller-identity', options :=
+                            {dry_run: true, secret: 'my_secret'}).call_request.url;
+-- https://sts.eu-central-1.amazonaws.com
+```
 
 ## Tests
 

@@ -1,0 +1,344 @@
+# name: test/sql/aws_sdk_call_shim_parity.test
+# description: aws_sdk_call's engine vocabulary on the stable C++ API (src/include/aws_duckdb_shim.hpp) against the engine.
+# group: [sql]
+
+#              The interpreter library is written against the engine's Value/LogicalType and its
+#              default casts; this build runs it on an extension-local reimplementation of that
+#              vocabulary. These cases pin, per converted type family, that a value cast by the
+#              library comes out as the engine's DefaultCastAs gives it (no session time zone, no
+#              extension casts), and that error texts and types survive the round trip.
+#              Offline: every call is a dry_run.
+
+require no_extension_autoloading "EXPECTED: aws_sdk_call is not in the autoload table"
+
+require aws
+
+require httpfs
+
+require json
+
+require icu
+
+set ignore_error_messages __never_matched__
+
+statement ok
+SET allow_persistent_secrets=false;
+
+statement ok
+CREATE SECRET fixture_secret (
+    TYPE aws,
+    KEY_ID 'AKIDEXAMPLE',
+    SECRET 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY',
+    REGION 'us-east-1'
+);
+
+# A session time zone far from UTC: the library's casts are the engine's DEFAULT casts, which
+# never apply it (an ICU cast would).
+statement ok
+SET TimeZone = 'America/Los_Angeles';
+
+#===----------------------------------------------------------------------===#
+# VARCHAR: every family renders as the engine's text (options.on_error echoes its value)
+#===----------------------------------------------------------------------===#
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 42});
+----
+Invalid Input Error: aws_sdk_call: options.on_error must be 'status' or 'raise', got '42'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: (-7)::TINYINT});
+----
+got '-7'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 18446744073709551615::UBIGINT});
+----
+got '18446744073709551615'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: true});
+----
+got 'true'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 2.5::DOUBLE});
+----
+got '2.5'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 1e20::DOUBLE});
+----
+got '1e+20'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 0.1::FLOAT});
+----
+got '0.1'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 100.0::DOUBLE});
+----
+got '100.0'
+
+# DECIMAL and DATE are held as the stable API's own values
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: 1.50});
+----
+got '1.50'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: DATE '2024-01-02'});
+----
+got '2024-01-02'
+
+# TIMESTAMP WITH TIME ZONE renders in UTC whatever the session time zone
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets',
+                  options := {dry_run: true, on_error: TIMESTAMPTZ '2024-01-02 03:04:05.5+00'});
+----
+got '2024-01-02 03:04:05.5+00'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: INTERVAL '1 day'});
+----
+got '1 day'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: '\xAA\x01'::BLOB});
+----
+got '\xaa\x01'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: [1, 2]});
+----
+got '[1, 2]'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: {'a': 1, 'b': 'x'}});
+----
+got '{'a': 1, 'b': x}'
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, on_error: MAP {'k': 1}});
+----
+got '{k=1}'
+
+# The engine renders every family above the same way (the session time zone set to UTC, as
+# the default casts the library uses take it)
+statement ok
+SET TimeZone = 'UTC';
+
+query IIII
+SELECT CAST(42 AS VARCHAR), CAST((-7)::TINYINT AS VARCHAR), CAST(18446744073709551615::UBIGINT AS VARCHAR),
+       CAST(true AS VARCHAR);
+----
+42	-7	18446744073709551615	true
+
+query IIII
+SELECT CAST(2.5::DOUBLE AS VARCHAR), CAST(1e20::DOUBLE AS VARCHAR), CAST(0.1::FLOAT AS VARCHAR),
+       CAST(100.0::DOUBLE AS VARCHAR);
+----
+2.5	1e+20	0.1	100.0
+
+query IIII
+SELECT CAST(1.50 AS VARCHAR), CAST(DATE '2024-01-02' AS VARCHAR),
+       CAST(TIMESTAMPTZ '2024-01-02 03:04:05.5+00' AS VARCHAR), CAST(INTERVAL '1 day' AS VARCHAR);
+----
+1.50	2024-01-02	2024-01-02 03:04:05.5+00	1 day
+
+# options.on_error lower-cases the value before it echoes it (StringUtil::Lower in the library)
+query IIIII
+SELECT CAST('\xAA\x01'::BLOB AS VARCHAR), lower(CAST('\xAA\x01'::BLOB AS VARCHAR)), CAST([1, 2] AS VARCHAR),
+       CAST({'a': 1, 'b': 'x'} AS VARCHAR), CAST(MAP {'k': 1} AS VARCHAR);
+----
+\xAA\x01	\xaa\x01	[1, 2]	{'a': 1, 'b': x}	{k=1}
+
+statement ok
+SET TimeZone = 'America/Los_Angeles';
+
+#===----------------------------------------------------------------------===#
+# BOOLEAN and the integers: the engine's casts and their errors
+#===----------------------------------------------------------------------===#
+
+# The library casts with Value::DefaultCastAs, and the engine's Value::CastAs reports a failed cast
+# as InvalidInputException("Failed to cast value: %s") (src/common/types/value.cpp). SQL cannot reach
+# that function, so the SQL casts below are the oracle for the inner text only. Upstream's own tests
+# match only the inner text (cloudformation_functions.test: "Could not convert string 'maybe' to
+# BOOL"); none of them carries "Failed to cast value".
+
+query I
+SELECT call_status.ok FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: 'true', region: 'us-east-1'});
+----
+true
+
+query I
+SELECT call_status.ok FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: 1, region: 'us-east-1'});
+----
+true
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: 'maybe'});
+----
+Invalid Input Error: Failed to cast value: Could not convert string 'maybe' to BOOL
+
+statement error
+SELECT 'maybe'::BOOLEAN;
+----
+Conversion Error: Could not convert string 'maybe' to BOOL
+
+query IIII
+SELECT 'true'::BOOLEAN, 1::BOOLEAN, 2.6::DOUBLE::INTEGER, '7'::INTEGER;
+----
+true	true	3	7
+
+statement error
+SELECT 'seven'::INTEGER;
+----
+Could not convert string 'seven' to INT32
+
+# DOUBLE -> BIGINT rounds like the engine; an out-of-range value is the engine's error
+query I
+SELECT json_extract(call_request.body, '$.MaxResults')::INTEGER
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {MaxResults: 2.6::DOUBLE},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+3
+
+query I
+SELECT json_extract(call_request.body, '$.MaxResults')::INTEGER
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {MaxResults: '7'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+7
+
+statement error
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {MaxResults: 'seven'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+Invalid Input Error: Failed to cast value: Could not convert string 'seven' to INT32
+
+statement error
+FROM aws_sdk_call('s3tables list-table-buckets', options := {dry_run: true, page_size: 1e30::DOUBLE});
+----
+Invalid Input Error: Failed to cast value: Type DOUBLE with value 1e+30 can't be cast because the value is out of range for the destination type INT64
+
+statement error
+SELECT 1e30::DOUBLE::BIGINT;
+----
+Conversion Error: Type DOUBLE with value 1e+30 can't be cast because the value is out of range for the destination type INT64
+
+#===----------------------------------------------------------------------===#
+# TIMESTAMP WITH TIME ZONE: the engine's default (non-ICU) parse and casts
+#===----------------------------------------------------------------------===#
+
+# A VARCHAR with a UTC offset
+query I
+SELECT json_extract(call_request.body, '$.StartTime')::DOUBLE = epoch(TIMESTAMPTZ '2026-12-02 13:30:00+00')
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-12-02 15:30:00+02'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+true
+
+# No offset is UTC, not the session time zone; 'T' and 'Z' are accepted; so is the zone name UTC
+query III
+SELECT json_extract(a.call_request.body, '$.StartTime')::DOUBLE,
+       json_extract(b.call_request.body, '$.StartTime')::DOUBLE,
+       json_extract(c.call_request.body, '$.StartTime')::DOUBLE
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-12-02 13:30:00'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) a,
+     aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-12-02T13:30:00.5Z'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) b,
+     aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-12-02 13:30:00 UTC'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) c;
+----
+1796218200.0	1796218200.5	1796218200.0
+
+# TIMESTAMP, DATE and the other precisions: wall time taken as UTC
+query IIII
+SELECT json_extract(a.call_request.body, '$.StartTime')::DOUBLE,
+       json_extract(b.call_request.body, '$.StartTime')::DOUBLE,
+       json_extract(c.call_request.body, '$.StartTime')::DOUBLE,
+       json_extract(d.call_request.body, '$.StartTime')::DOUBLE
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: TIMESTAMP '2026-12-02 13:30:00'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) a,
+     aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: DATE '2026-12-02'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) b,
+     aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: TIMESTAMP_NS '2026-12-02 13:30:00.25'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) c,
+     aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: TIMESTAMPTZ '2026-12-02 05:30:00-08'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'}) d;
+----
+1796218200.0	1796169600.0	1796218200.25	1796218200.0
+
+# Fractions round half to even at the microsecond
+query I
+SELECT json_extract(call_request.body, '$.StartTime')::DOUBLE
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '1970-01-01 00:00:00.0000025'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+2e-06
+
+# The engine's epochs for the same inputs, in a UTC session
+statement ok
+SET TimeZone = 'UTC';
+
+query IIIII
+SELECT epoch(TIMESTAMPTZ '2026-12-02 15:30:00+02'), epoch('2026-12-02 13:30:00'::TIMESTAMPTZ),
+       epoch('2026-12-02T13:30:00.5Z'::TIMESTAMPTZ), epoch('2026-12-02 13:30:00 UTC'::TIMESTAMPTZ),
+       epoch(TIMESTAMP '2026-12-02 13:30:00');
+----
+1796218200.0	1796218200.0	1796218200.5	1796218200.0	1796218200.0
+
+query IIII
+SELECT epoch(DATE '2026-12-02'::TIMESTAMP), epoch(TIMESTAMP_NS '2026-12-02 13:30:00.25'),
+       epoch(TIMESTAMPTZ '2026-12-02 05:30:00-08'), epoch('1970-01-01 00:00:00.0000025'::TIMESTAMP);
+----
+1796169600.0	1796218200.25	1796218200.0	2e-06
+
+statement ok
+SET TimeZone = 'America/Los_Angeles';
+
+# The engine's messages, without ICU (the inner text through a TIMESTAMP cast; the not-UTC one is
+# Timestamp::UnsupportedTimezoneError, which only the ICU-free cast reaches), wrapped by Value::CastAs
+statement error
+SELECT 'not a time'::TIMESTAMP;
+----
+Conversion Error: invalid timestamp field format: "not a time", expected format is (YYYY-MM-DD HH:MM[:SS[.US]][±HH[:MM[:SS]]| ZONE])
+
+statement error
+SELECT '2026-02-30 00:00:00'::TIMESTAMP;
+----
+Conversion Error: timestamp field value out of range: "2026-02-30 00:00:00"
+
+statement error
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: 'not a time'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+Invalid Input Error: Failed to cast value: invalid timestamp field format: "not a time", expected format is (YYYY-MM-DD HH:MM[:SS[.US]][±HH[:MM[:SS]]| ZONE])
+
+statement error
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-12-02 13:30:00 Europe/Berlin'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+Invalid Input Error: Failed to cast value: timestamp field value "2026-12-02 13:30:00 Europe/Berlin" has a timestamp that is not UTC.
+
+statement error
+FROM aws_sdk_call('cloudtrail lookup-events', inputs := {StartTime: '2026-02-30 00:00:00'},
+                  options := {dry_run: true, region: 'us-east-1', endpoint: 'https://cloudtrail.us-east-1.amazonaws.com'});
+----
+Invalid Input Error: Failed to cast value: timestamp field value out of range: "2026-02-30 00:00:00"
+
+#===----------------------------------------------------------------------===#
+# Error types survive the trip through the library
+#===----------------------------------------------------------------------===#
+
+statement error
+FROM aws_sdk_call('s3tables no-such-operation', options := {dry_run: true});
+----
+Invalid Input Error:
+
+statement error
+SET GLOBAL aws_sdk_models_source = '/nonexistent/aws_sdk_models_folder';
+----
+<REGEX>:Invalid Input Error:[\s\S]*is not an existing folder[\s\S]*

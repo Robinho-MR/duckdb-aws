@@ -265,6 +265,8 @@ struct TableBucketsBindData {
 };
 
 struct TableBucketsState {
+  //! One slot per region, filled by the fan-out tasks
+  vector<vector<TableBucketRow>> slots;
   vector<TableBucketRow> rows;
   idx_t cursor = 0;
   bool ran = false;
@@ -327,21 +329,30 @@ void TableBucketsFun(TableFunction::ExecInput &input) {
   auto &state = input.GetGlobalState<TableBucketsState>();
 
   if (!state.ran) {
-    auto provider = ResolveProvider(context, data.secret_name);
     if (data.throw_on_region_error) {
+      auto provider = ResolveProvider(context, data.secret_name);
       ListRegionTableBuckets(instance, provider, data.regions[0], state.rows);
+    } else if (state.slots.empty()) {
+      // One task per region on the engine's scheduler; the scan is invoked
+      // again once they have all run. `slots` is sized once, so the tasks'
+      // references into it stay valid.
+      auto provider = ResolveProvider(context, data.secret_name);
+      state.slots.resize(data.regions.size());
+      for (idx_t i = 0; i < data.regions.size(); i++) {
+        auto &slot = state.slots[i];
+        auto region = data.regions[i];
+        input.AddTask([instance, provider, region, &slot]() {
+          ListRegionTask(instance, provider, region, slot);
+        });
+      }
+      return;
     } else {
-      // Fixed-size `slots` so the vector never reallocates while tasks hold
-      // references into it.
-      vector<vector<TableBucketRow>> slots(data.regions.size());
-      RunInParallel(data.regions.size(), [&](idx_t i) {
-        ListRegionTask(instance, provider, data.regions[i], slots[i]);
-      });
-      for (auto &slot : slots) {
+      for (auto &slot : state.slots) {
         for (auto &row : slot) {
           state.rows.push_back(std::move(row));
         }
       }
+      state.slots.clear();
     }
     state.ran = true;
   }

@@ -12,6 +12,7 @@
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/config/AWSConfigFileProfileConfigLoader.h>
 #include <aws/core/config/AWSProfileConfigLoaderBase.h>
+#include <aws/core/config/EndpointResolver.h>
 #include <aws/identity-management/auth/STSAssumeRoleCredentialsProvider.h>
 #include <aws/rds/RDSClient.h>
 #include <aws/sts/STSClient.h>
@@ -60,6 +61,7 @@ static string DuckDBAwsUserAgentAppId() { return "duckdb/" + LibraryVersion(); }
 
 //! See aws_client.hpp for rationale.
 Aws::Client::ClientConfiguration BuildClientConfigWithCa() {
+  EnsureAwsSdkInitialized();
   // With no region in the environment or a profile, the default constructor
   // asks the EC2 metadata service for one. A browser cannot reach
   // 169.254.169.254, and the request is a synchronous XHR without a timeout, so
@@ -106,6 +108,7 @@ static void ParseCoreS3Config(Factory &factory, const AwsSecretInput &input,
                             "session_token",
                             "url_style",
                             "use_ssl",
+                            "requester_pays",
                             "s3_url_compatibility_mode",
                             "http_proxy",
                             "http_proxy_username",
@@ -246,6 +249,7 @@ static bool TryLoadProfileFromFile(const Aws::String &file_path,
 
 Aws::Config::Profile GetAwsProfile(const std::string &profile_name,
                                    const bool require_profile) {
+  EnsureAwsSdkInitialized(); // the SDK config loader needs its runtime
   // A profile can live in the config file (AWS_CONFIG_FILE, default
   // ~/.aws/config), the shared credentials file (AWS_SHARED_CREDENTIALS_FILE,
   // default ~/.aws/credentials), or both — the credentials-file-only layout is
@@ -332,6 +336,7 @@ public:
       const string &assume_role_arn = "", const string &external_id = "",
       const string &web_identity_token_file = "",
       const string &session_name = "") {
+    EnsureAwsSdkInitialized();
     auto chain_list = Split(credential_chain, ';');
 
     for (const auto &item : chain_list) {
@@ -501,6 +506,7 @@ public:
 
 static std::shared_ptr<Aws::Auth::AWSCredentialsProvider>
 BuildDefaultAwsCredentialsProvider(const Context &context) {
+  EnsureAwsSdkInitialized();
   if constexpr (AWS_DISABLE_IMDS) {
     return Aws::MakeShared<DuckDBCustomAWSCredentialsProviderChain>(
         "DuckDBAwsDefault", context, "env;config", false);
@@ -712,6 +718,7 @@ void FillAWSSecretFromCredentialChain(Context &context,
     credentials = provider.GetAWSCredentials();
   } else {
     if (input.Find("profile")) {
+      EnsureAwsSdkInitialized();
       Aws::Auth::ProfileConfigFileAWSCredentialsProvider provider(
           profile.c_str());
       credentials = provider.GetAWSCredentials();
@@ -849,6 +856,20 @@ void FillAWSSecretFromCredentialChain(Context &context,
     }
   }
 
+  // S3 requests are made by httpfs, not an SDK S3 client, so resolve configured
+  // endpoints explicitly. Keep the complete URL for httpfs (scheme, port and
+  // base path), and apply SQL options afterwards so explicit ENDPOINT values
+  // win.
+  if (input.type == "s3") {
+    EnsureAwsSdkInitialized(); // the SDK config loader needs its runtime
+    auto endpoint =
+        Aws::Config::EndpointResolver::EndpointSource("s3", profile.c_str());
+    if (!endpoint.empty()) {
+      result.SetValue("endpoint",
+                      VarcharValue(factory, string(endpoint.c_str())));
+    }
+  }
+
   ParseCoreS3Config(factory, input, result);
   ParseServerSideEncryptionConfig(factory, input, result);
 
@@ -936,6 +957,7 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> BuildAwsCredentialsProvider(
     const std::string &session_name) {
   if (chain.empty()) {
     if (!profile.empty()) {
+      EnsureAwsSdkInitialized();
       return Aws::MakeShared<
           Aws::Auth::ProfileConfigFileAWSCredentialsProvider>(
           "DuckDBAwsProfile", profile.c_str());
@@ -993,6 +1015,9 @@ void CreateAwsSecretFunctions::Register(Extension &extension,
     cred_chain_function.AddNamedParameter("url_style", varchar);
     cred_chain_function.AddNamedParameter("use_ssl", boolean);
     cred_chain_function.AddNamedParameter("url_compatibility_mode", boolean);
+    // Same as REQUESTER_PAYS on the httpfs `config` provider: httpfs reads it
+    // from the secret when signing
+    cred_chain_function.AddNamedParameter("requester_pays", boolean);
 
     cred_chain_function.AddNamedParameter("assume_role_arn", varchar);
     cred_chain_function.AddNamedParameter("external_id", varchar);

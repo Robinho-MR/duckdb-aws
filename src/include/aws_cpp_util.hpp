@@ -12,8 +12,6 @@
 #include <random>
 #include <sstream>
 #include <string>
-#include <system_error>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -479,28 +477,6 @@ inline void SetOutputNull(DataChunk &chunk, idx_t column, idx_t row) {
 inline void SetOutputSize(DataChunk &chunk, idx_t count) {
   for (idx_t column = 0; column < chunk.GetVectorCount(); column++) {
     chunk.GetVector(column).SetSize(count);
-  }
-}
-
-//===--------------------------------------------------------------------===//
-// Parallel fan-out
-//===--------------------------------------------------------------------===//
-
-//! Runs task(0) .. task(count - 1) concurrently, one thread each, and waits for
-//! all of them. Tasks must not throw: each captures its own error. A thread
-//! that cannot be started runs its task on the calling thread instead.
-inline void RunInParallel(idx_t count, const std::function<void(idx_t)> &task) {
-  std::vector<std::thread> threads;
-  threads.reserve(count);
-  for (idx_t i = 0; i < count; i++) {
-    try {
-      threads.emplace_back(task, i);
-    } catch (const std::system_error &) {
-      task(i);
-    }
-  }
-  for (auto &thread : threads) {
-    thread.join();
   }
 }
 
